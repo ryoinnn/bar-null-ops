@@ -303,7 +303,7 @@ uv run barnull-sales report --env prod --date 2026-10-19                # 週報
 1. `cd sales; uv sync --group purchase`（Playwright を入れる。ブラウザはリポジトリ直下の予約対応と共用）
 2. `uv run --group purchase barnull-sales purchase-set-login` … NOS のアカウントとパスワードを本人が入力（資格情報マネージャーに保存。画面に出ない）
 3. `uv run --group purchase barnull-sales purchase-setup --env test`（本番は `--env prod`。プロジェクト・欄・セクションを作り asana_ids.json に保存）
-4. `uv run --group purchase barnull-sales purchase-fetch --initial` … 2026-08-01 からの過去分を取り込む
+4. `uv run --group purchase barnull-sales purchase-fetch --initial` … `sales.toml` の `initial_since`（2025-11-01。開店から）からの過去分を取り込む（2026-11-28 に取り込み済み）
 5. `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\purchase\install_purchase_task.ps1`（毎週月曜 9:30 のタスクを登録）
 
 ### 本番に切り替える

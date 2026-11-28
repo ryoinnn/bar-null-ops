@@ -155,7 +155,7 @@
      kind: "purchase" | "supplies"。first・last ＝ その種類の最初・いちばん新しい記録の営業日（無ければ null）。
      a ＝ 期間の開始日、b ＝ 期間の終了日と今日の早いほう。
      返り値 s: "none"（未記録）／"partial"（一部のみ。from ＝ 記録の始まり、または lag ＝ 取り込みの遅れ）／"full"（記録済み。期間内が 0 件でも 0 円の記録済み） */
-  const COST_SINCE = { purchase: "2026-08-01", supplies: "2026-08-01" };   // 取り込みを始めた日
+  const COST_SINCE = { purchase: "2025-11-01", supplies: "2026-08-01" };   // 取り込みを始めた日（仕入は 2026-11-28 に NOS の 2025-11 からの分を取り込んだ）
   const COST_LAG = { purchase: 10, supplies: 14 };   // いちばん新しい記録が、この日数以上前なら取り込みが止まっているおそれ
   function coverage(kind, first, last, a, b) {
     if (!first || first > b) return { s: "none", last: last || null };
@@ -418,7 +418,7 @@
   /* ポータルの版（X.Y.Z。2026-11-16 本人指定。契約 §1b）。公開のたびに上げる。
      X: 画面の構成・見た目を大きく変える、契約の互換が崩れる／Y: 画面・機能を足す／Z: 修正・文言・小さな見た目。
      version()（書き込みの回数）とは別のもの */
-  const PORTAL_VERSION = "3.2.0";
+  const PORTAL_VERSION = "3.2.1";
 
   /* ---------- 月ごとの推移に出す月（契約 §1b。2026-11-17 全ページでそろえた） ----------
      年を選んだとき: その年の1〜12月。月・週を選んだとき: その月までの n か月（既定 12）。

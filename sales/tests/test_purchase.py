@@ -187,3 +187,34 @@ def test_purchase_slack_off_by_default():
     from barnull_sales.config import PurchaseConfig
 
     assert PurchaseConfig().slack is False
+
+
+def test_suggest_names_in_batches(monkeypatch):
+    """表示名の案は 25 件ずつ頼む（多いと応答が切れる）。1回失敗しても、ほかの回の案は使う"""
+    from barnull_sales import purchase_names as pn
+    calls = []
+
+    def fake_api(part, api_key, model):
+        calls.append(len(part))
+        if len(calls) == 2:
+            raise ValueError("切れた")
+        return {it["id"]: f"案{it['id']}" for it in part}
+
+    monkeypatch.setattr(pn, "_via_api", fake_api)
+    monkeypatch.setattr(pn, "_via_claude_code", lambda part, model: (_ for _ in ()).throw(RuntimeError("無い")))
+    items = {f"k{i}": f"商品{i}" for i in range(60)}
+    got, used = pn.suggest_names(items, api_key="x", model="m")
+    assert calls == [25, 25, 10] and not used, "1回でも規則の名前になれば、使えなかったと知らせる"
+    claude = [k for k, v in got.items() if v.startswith("案")]
+    assert len(claude) == 35 and len(got) == 60, "成功した回の分は Claude の案、失敗した回の分は規則の名前"
+    assert all(got[k] == pn.rule_name(items[k]) for k in got if k not in claude)
+
+
+def test_suggest_names_keeps_same_brand_in_one_batch(monkeypatch):
+    """度数違いの同じ銘柄は同じ回に入る（度数を残すかの判断は同じ回の中でしかできない）"""
+    from barnull_sales import purchase_names as pn
+    seen = []
+    monkeypatch.setattr(pn, "_via_api", lambda part, api_key, model: seen.append([it["name"] for it in part]) or {})
+    items = {"a": "甲20° 鏡月グリーン", **{f"x{i}": f"ア商品{i:02d}" for i in range(30)}, "b": "甲25° 鏡月グリーン"}   # 並べ替えないと別の回になる位置
+    pn.suggest_names(items, api_key="x", model="m")
+    assert any({"甲20° 鏡月グリーン", "甲25° 鏡月グリーン"} <= set(batch) for batch in seen)

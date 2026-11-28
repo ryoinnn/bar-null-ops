@@ -201,7 +201,8 @@ def sync(tracker: PurchaseTracker, vouchers: list[Voucher], since: str, until: s
         if drafts:
             suggested, ok = suggest({k: t.get("raw_name") or k for k, t in drafts.items()})
             st.names_by_claude = st.names_by_claude and ok
-            for k, t in drafts.items():
+            # 一部でも Claude の案を使えなかったら作り直さない（規則の名前で、前の Claude の案を上書きしないように）
+            for k, t in (drafts.items() if ok else ()):
                 new_name = suggested.get(k)
                 if not new_name or new_name == t.get("display_name"):
                     continue

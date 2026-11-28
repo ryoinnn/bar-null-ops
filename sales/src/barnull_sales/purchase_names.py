@@ -67,6 +67,9 @@ def _via_claude_code(payload: list[dict], model: str) -> dict[str, str]:
     return {it["id"]: str(it["name"]).strip() for it in data.get("items", [])}
 
 
+BATCH = 25   # 1回に Claude に頼む商品の数
+
+
 def suggest_names(items: dict[str, str], *, api_key: str | None, model: str,
                   categories: dict[str, str] | None = None) -> tuple[dict[str, str], bool]:
     """{キー: 元の商品名} → ({キー: 表示名の案}, Claude を使えたか)。使えなければ規則で作る。"""
@@ -76,17 +79,25 @@ def suggest_names(items: dict[str, str], *, api_key: str | None, model: str,
     ids = list(items)
     payload = [{"id": str(i), "name": items[k], **({"category": categories[k]} if categories and k in categories else {})}
                for i, k in enumerate(ids)]
-    got: dict[str, str] | None = None
-    if api_key:
-        try:
-            got = _via_api(payload, api_key, model)
-        except Exception as e:  # noqa: BLE001  名前の案は無くても取り込みは続ける
-            log.warning("表示名の案を Claude API で作れませんでした: %s", type(e).__name__)
-    if got is None:
-        try:
-            got = _via_claude_code(payload, model)
-        except Exception as e:  # noqa: BLE001
-            log.warning("表示名の案を Claude Code で作れませんでした: %s", str(e)[:200])
-    if got is None:
-        return fallback, False
-    return {k: (got.get(str(i)) or fallback[k])[:60] for i, k in enumerate(ids)}, True
+    # 一度に頼む数を絞る（多いと応答が max_tokens で切れて JSON が壊れる。2026-11-28 過去分 67 件の取り込みで起きた）。
+    # 同じ銘柄（度数違いなど）が同じ回に入るよう、名前の順に並べてから分ける（度数を残すかの判断は、同じ回の中でしかできないため）
+    payload.sort(key=lambda p: (rule_name(p["name"]), p["name"]))
+    got: dict[str, str] = {}
+    ok = True   # すべての回で Claude の案を使えたか（1回でも規則の名前になれば False。結果の通知に出る）
+    for n in range(0, len(payload), BATCH):
+        part, res = payload[n:n + BATCH], None
+        if api_key:
+            try:
+                res = _via_api(part, api_key, model)
+            except Exception as e:  # noqa: BLE001  名前の案は無くても取り込みは続ける
+                log.warning("表示名の案を Claude API で作れませんでした: %s", type(e).__name__)
+        if res is None:
+            try:
+                res = _via_claude_code(part, model)
+            except Exception as e:  # noqa: BLE001
+                log.warning("表示名の案を Claude Code で作れませんでした: %s", str(e)[:200])
+        if res is not None:
+            got.update(res)
+        else:
+            ok = False
+    return {k: (got.get(str(i)) or fallback[k])[:60] for i, k in enumerate(ids)}, ok
