@@ -7,8 +7,8 @@ Firestore・Asana・秘密情報には触れない。
 
 | 誰が                      | 何をする                                                                        |
 |--------------------------|--------------------------------------------------------------------------------|
-| 毎日のジョブ（10:05）       | 10日以降に、前月分がまだ無ければ、月次 PDF と同じ集計（investor_report.build）で作って置く |
-| 本人の手元（cli）           | 過去のシート（xlsx）の取り込み・ポータルのデータからの出し直し・合言葉の作り直し・一覧        |
+| 毎日のジョブ（10:05）       | 10日以降に、start_month から前月までのまだ載せていない月（manual_months を除く）を、月次 PDF と同じ集計（investor_report.build）で作って置く。PDF が有効なら、PDF が発行済みで合計が同じ月だけ |
+| 本人の手元（cli）           | 過去のシート（xlsx）の取り込み・ポータルのデータからの載せ直し（publish）・合言葉の作り直し・一覧 |
 
 一度置いた月は、自動では書き換えない（出資者が見た数字が後から変わらないように）。
 """
@@ -34,7 +34,9 @@ from . import investor_report as ir
 
 log = logging.getLogger(__name__)
 
-VERSION = "1.0.0"                       # 出資者ポータルの版（X.Y.Z。docs/investor_portal.md §7）
+VERSION = "1.1.0"                       # 出資者ポータルの版（X.Y.Z。docs/investor_portal.md §1）。古い版は old/investor_portal.html/
+# 表の下に出す注記（この月から後の、ポータルのデータの月に出す）。月次 PDF の注記（investor_report.footnotes）と同じ文言を使う
+NOTES = ((ir.RENTAL_IN_SALES_FROM, ir.footnotes(ir.RENTAL_IN_SALES_FROM)[-1]),)
 SCHEMA = 1                              # 月の JSON の形の版
 MONTHS_PREFIX = "months/"               # months/YYYY-MM.json
 ACCESS_OBJECT = "config/access.json"    # {"token_sha256": …}（合言葉そのものは置かない）
@@ -425,8 +427,23 @@ def make_bucket(deps) -> Bucket:
     return Bucket(deps.settings.investor_portal.bucket, token_fn())
 
 
+def months_between(first: str, last: str) -> list[str]:
+    out, m = [], first
+    while m <= last:
+        out.append(m)
+        y, mo = map(int, m.split("-"))
+        m = f"{y + mo // 12:04d}-{mo % 12 + 1:02d}"
+    return out
+
+
+TOTAL_KEYS = ("sales", "cogs", "gross", "sga", "operating")
+
+
 def step(deps, now: datetime | None = None, loader=None, bucket: Bucket | None = None) -> str:
-    """前月分をポータルのデータから作って置く（10日以降、まだ無ければ）。戻り値はログ用の短い説明（金額は出さない）。"""
+    """start_month から前月までで、まだ載せていない月を、ポータルのデータから作って置く（10日以降）。
+    manual_months の月は自動では載せない（最終の数字が決まってから本人の手順で載せる）。
+    月次 PDF が有効なら、その月の PDF が発行済みで、合計が PDF と同じときだけ載せる（出資者が見る数字を PDF とそろえる）。
+    戻り値はログ用の短い説明（金額は出さない）。"""
     from . import health
 
     s = deps.settings
@@ -439,39 +456,62 @@ def step(deps, now: datetime | None = None, loader=None, bucket: Bucket | None =
     today = now.astimezone(s.tz).date()
     if today.day < cfg.issue_day:
         return "not-yet"
-    month = ir.prev_month(today)
-    if month < cfg.start_month:
+    last_month = ir.prev_month(today)
+    if last_month < cfg.start_month:
         return "before-start"
     bucket = bucket or make_bucket(deps)
-    if bucket.get(month_object(month)) is not None:
-        return "published"
+    have = set(bucket.list(MONTHS_PREFIX))
+    todo = [m for m in months_between(cfg.start_month, last_month)
+            if month_object(m) not in have and m not in cfg.manual_months]
+    if not todo:
+        return "nothing-to-do"   # 載せる月が無い（すべて載せ済み、または手で載せる月だけ）
     if loader is None:
         from .asana import AsanaAPI
         from .config import secret
 
         api = AsanaAPI(secret("ASANA_PAT"))
         loader = lambda: ir.load(api, s.asana_ids, s.asana_env)   # noqa: E731
-    st = ir.build(loader(), month, today)
-    label = ir._month_label(month)
-    if st.problems:
-        # 月次 PDF のステップが同じ理由を知らせるとき（有効・フォルダあり・その月がまだ発行されていない）は、ここでは知らせない
+    src = loader()
+    pdf_on = s.investor_report.enabled and bool(s.investor_report.drive_folder_id)
+    results = []
+    for month in todo:
+        st = ir.build(src, month, today)
+        label = ir._month_label(month)
         pdf_state = deps.store.get_doc(ir.COLLECTION, month) or {}
-        pdf_notifies = (s.investor_report.enabled and bool(s.investor_report.drive_folder_id)
-                        and pdf_state.get("status") != "issued")
-        if not pdf_notifies:
-            key = " / ".join(st.problems)
-            state = deps.store.get_doc(STATE, month) or {}
-            last = state.get("notified_on")
-            if state.get("problems") != key or not last or (today - date.fromisoformat(last)).days >= cfg.renotify_days:
-                health.post(deps, f"【出資者ポータル】{label}分をまだ載せられません（データがそろっていない）。"
-                                  "そろえば次の毎日のジョブ（10:05）で自動で載せます。\n"
-                            + "\n".join(f"・{p}" for p in st.problems) + "\n手順: runbook「出資者ポータル」")
-                deps.store.set_doc(STATE, month, {"problems": key, "notified_on": today.isoformat()})
-        return "waiting"
-    doc = from_statement(st, company=s.investor_report.company, store=s.store_name,
-                         dividend_per_million=cfg.dividend_per_million, published=today)
-    if not write_month(bucket, doc):
-        return "published"
-    notes = "".join(f"\n・{n}" for n in st.notes)
-    health.post(deps, f"【出資者ポータル】{label}分の月次損益計算書を載せました（ポータルのデータから）。{notes}")
-    return "published-now"
+        problems = list(st.problems)
+        issued = pdf_state.get("status") == "issued"
+        if pdf_on and not problems:
+            if not issued and month == last_month:
+                results.append("waiting-pdf")      # 前月分の PDF の発行を待つ（PDF のステップが発行・知らせる）
+                continue
+            if not issued:
+                # 前月より前の月は、PDF のステップが扱わない（前月分だけ）ので、ここで知らせる
+                problems.append("この月の月次 PDF が発行されていません（毎日の PDF の発行は前月分だけ）。"
+                                "PDF を手元で作って確かめてから、手元の publish で載せてください")
+            elif any((pdf_state.get("totals") or {}).get(k) != st.totals()[k] for k in TOTAL_KEYS):
+                problems.append("発行済みの月次 PDF と合計が違います（PDF の発行のあとにデータが変わった）。"
+                                "PDF を確かめてから、手元の publish で載せてください")
+        if problems:
+            # 月次 PDF のステップが同じ理由を知らせるとき（有効・前月・まだ発行されていない）は、ここでは知らせない
+            pdf_notifies = pdf_on and month == last_month and not issued
+            if not pdf_notifies:
+                key = " / ".join(problems)
+                state = deps.store.get_doc(STATE, month) or {}
+                last = state.get("notified_on")
+                if (state.get("problems") != key or not last
+                        or (today - date.fromisoformat(last)).days >= cfg.renotify_days):
+                    health.post(deps, f"【出資者ポータル】{label}分をまだ載せられません。"
+                                      "直れば次の毎日のジョブ（10:05）でもう一度試します。\n"
+                                + "\n".join(f"・{p}" for p in problems) + "\n手順: runbook「出資者ポータル」")
+                    deps.store.set_doc(STATE, month, {"problems": key, "notified_on": today.isoformat()})
+            results.append("waiting")
+            continue
+        doc = from_statement(st, company=s.investor_report.company, store=s.store_name,
+                             dividend_per_million=cfg.dividend_per_million, published=today)
+        if not write_month(bucket, doc):
+            results.append("published")
+            continue
+        notes = "".join(f"\n・{n}" for n in st.notes)
+        health.post(deps, f"【出資者ポータル】{label}分の月次損益計算書を載せました（ポータルのデータから）。{notes}")
+        results.append("published-now")
+    return ",".join(dict.fromkeys(results))

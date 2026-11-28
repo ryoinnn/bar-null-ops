@@ -83,6 +83,7 @@ tr.sum td{background:var(--band);font-weight:700}
 tr.subtotal td{font-weight:700}
 td.neg{color:var(--red)}
 tr.gap td{border:0;padding:6px 0}
+.note{margin:14px 0 0;font-size:12px;line-height:1.6;color:var(--label-2)}
 .empty{max-width:760px;background:var(--card);box-shadow:var(--shadow-card);padding:32px;color:var(--label-2)}
 @media (max-width:900px){
   .tn-menu{display:inline-grid}
@@ -101,7 +102,7 @@ tr.gap td{border:0;padding:6px 0}
 @media (prefers-reduced-motion: reduce){.sidenav{transition:none!important}}
 @media print{
   @page{size:A4;margin:18mm}
-  :root{--label:#000;--border:#999;--band:#f1f1ef;--red:#b3261e;--card:#fff}
+  :root,:root[data-theme="dark"]{--label:#000;--label-2:#444;--border:#999;--band:#f1f1ef;--red:#b3261e;--card:#fff}
   body{background:#fff}
   .topnav,.sidenav,.scrim,.crumbs,h1{display:none!important}
   .layout{display:block}
@@ -228,7 +229,11 @@ tr.gap td{border:0;padding:6px 0}
       row(tb, [{ text: "", span: 3 }], "gap");
       row(tb, [{ text: "配当金（出資百万円あたり）", span: 2 }, amt(d.dividend_per_million)]);
     }
-    table.appendChild(tb); paper.appendChild(table); body.appendChild(paper);
+    table.appendChild(tb); paper.appendChild(table);
+    (data.notes || []).forEach(function (n) {   // 注記（この月から後の、ポータルのデータの月だけ。シートの月には出さない。PDF と同じ文言）
+      if (n && typeof n.from === "string" && typeof n.text === "string" && d.source === "portal" && d.month >= n.from) paper.appendChild(el("p", "note", n.text));
+    });
+    body.appendChild(paper);
   }
   function current() {
     var m = "";

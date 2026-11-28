@@ -160,12 +160,14 @@ class InvestorReportConfig:
 
 @dataclass(frozen=True)
 class InvestorPortalConfig:
-    """出資者ポータル（[investor_portal]。docs/investor_portal.md）。毎日のジョブが10日以降に前月分をバケットに置く。"""
+    """出資者ポータル（[investor_portal]。docs/investor_portal.md）。毎日のジョブが10日以降に、start_month から前月までの
+    まだ載せていない月（manual_months を除く）をバケットに置く。"""
     enabled: bool = False
     bucket: str = ""                     # 見せてよい数字だけを置く非公開バケット（investor-portal は読むだけ、sales-worker は書く）
-    start_month: str = "2026-11"         # 毎日のジョブが自動で載せる最初の月（それより前は本人が手元で過去のシートから取り込む）
+    start_month: str = "2026-11"         # ポータルのデータから載せる最初の月（それより前は本人が手元で過去のシートから取り込む）
+    manual_months: tuple = ()            # 自動では載せない月（最終の数字が決まってから、本人が手元の publish で載せる）
     issue_day: int = 10                  # この日以降に前月分を載せる（月次 PDF と同じ）
-    renotify_days: int = 3               # 「まだ載せられません」の知らせ直しの間隔（月次 PDF が無効のときだけ知らせる）
+    renotify_days: int = 3               # 「まだ載せられません」の知らせ直しの間隔（月次 PDF のステップが同じことを知らせる前月分は知らせない）
     dividend_per_million: int | None = None   # 配当金（出資百万円あたり）。ポータルのデータに無いので設定から出す。空なら行を出さない
     base_url: str = ""                   # investor-portal の URL（合言葉の URL を表示するときに使う）
 

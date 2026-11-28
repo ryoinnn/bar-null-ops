@@ -285,7 +285,7 @@ def test_step_publishes_once_and_says_so_without_amounts_or_url():
     text = d.notifier.posts[-1]["text"]
     assert "載せました" in text and "¥" not in text and "/r/" not in text and "<@" not in text
     loads = []
-    assert ip.step(d, at(date(2026, 11, 11)), loader=lambda: loads.append(1) or sources(), bucket=b) == "published"
+    assert ip.step(d, at(date(2026, 11, 11)), loader=lambda: loads.append(1) or sources(), bucket=b) == "nothing-to-do"
     assert not loads and len(b.writes) == 1                                # 載せた月は読み直さない・書き換えない
 
 
@@ -324,6 +324,62 @@ def test_step_never_writes_test_data_to_the_investor_bucket():
     d = portal_deps()
     d = replace(d, settings=replace(d.settings, dry_run=True))
     assert ip.step(d, at(TODAY), loader=lambda: sources(), bucket=b) == "skipped-dry-run" and not b.writes
+
+
+def with_portal(d, **kw):
+    return replace(d, settings=replace(d.settings, investor_portal=replace(d.settings.investor_portal, **kw)))
+
+
+def with_pdf(d):
+    return replace(d, settings=replace(d.settings, investor_report=InvestorReportConfig(enabled=True, drive_folder_id="F")))
+
+
+def test_manual_months_are_never_published_automatically():
+    b, d = FakeBucket(), with_portal(portal_deps(), manual_months=("2026-10",))
+    assert ip.step(d, at(TODAY), loader=lambda: sources(), bucket=b) == "nothing-to-do"
+    assert not b.writes and not d.notifier.posts
+
+
+def test_step_fills_in_earlier_missing_months_too():
+    """前月より前で、まだ載せていない月（manual_months を除く）も載せる。載せた月は読み直さない。"""
+    b, d = FakeBucket(), with_portal(portal_deps(), start_month="2026-09")
+    src = lambda: sources(payroll=[pay("2026-10", 30000), pay("2026-10", 8000, "プロモーター"),   # noqa: E731
+                                   pay("2026-09", 99999)])
+    loads = []
+    r = ip.step(d, at(TODAY), loader=lambda: loads.append(1) or src(), bucket=b)
+    assert r == "waiting,published-now" and len(loads) == 1                  # 9月は伝票が無く待ち、10月は載る（Asana は1回だけ読む）
+    assert b.writes == ["months/2026-10.json"]
+    assert "2026年9月分をまだ載せられません" in d.notifier.posts[0]["text"]
+    assert ip.months_between("2026-11", "2027-02") == ["2026-11", "2026-12", "2027-01", "2027-02"]
+
+
+def test_with_the_pdf_on_only_months_whose_pdf_is_issued_with_the_same_totals_are_published():
+    b, d = FakeBucket(), with_pdf(portal_deps())
+    assert ip.step(d, at(TODAY), loader=lambda: sources(), bucket=b) == "waiting-pdf"   # PDF が未発行
+    assert not b.writes and not d.notifier.posts
+    st = ir.build(sources(), "2026-10", TODAY)
+    d.store.set_doc(ir.COLLECTION, "2026-10", {"status": "issued", "totals": {**st.totals(), "sales": st.sales + 1}})
+    assert ip.step(d, at(TODAY), loader=lambda: sources(), bucket=b) == "waiting"       # PDF と合計が違う
+    assert not b.writes and "月次 PDF と合計が違います" in d.notifier.posts[-1]["text"]
+    assert "¥" not in d.notifier.posts[-1]["text"]
+    d.store.set_doc(ir.COLLECTION, "2026-10", {"status": "issued", "totals": st.totals()})
+    assert ip.step(d, at(TODAY), loader=lambda: sources(), bucket=b) == "published-now"
+    assert json.loads(b.objects["months/2026-10.json"])["operating"] == st.operating
+
+
+def test_with_the_pdf_on_an_older_month_without_a_pdf_is_reported_not_left_silent():
+    """PDF のステップは前月分しか扱わないので、それより前の月で PDF が無ければ、ここで知らせる（自動では載せない）。"""
+    b, d = FakeBucket(), with_pdf(portal_deps())
+    assert ip.step(d, at(date(2026, 12, 10)), loader=lambda: sources(), bucket=b) == "waiting"
+    assert not b.writes
+    text = d.notifier.posts[0]["text"]
+    assert "2026年10月分" in text and "PDF が発行されていません" in text and "¥" not in text
+
+
+def test_note_is_shown_only_for_portal_months(client):
+    """レンタルを含めた注記は、ポータルのデータの月だけ（シートの月の数字にはレンタルが入っていないため）。"""
+    r = client.get(f"/r/{TOKEN}/")
+    assert 'd.source === "portal" && d.month >= n.from' in r.text
 
 
 def test_daily_job_runs_the_portal_step_after_the_pdf_step():
@@ -387,7 +443,8 @@ def test_embedded_data_is_text_and_only_allowed_fields(client):
     assert "</script><script>alert(1)" not in r.text                         # データは HTML として入らない
     raw = r.text.split('<script type="application/json" id="data">')[1].split("</script>")[0]
     data = json.loads(raw)
-    assert set(data) == {"months", "version"}
+    assert set(data) == {"months", "version", "notes"}
+    assert data["notes"] == [{"from": "2026-10", "text": "2026年10月分から、レンタルスペースの収益を売上高に含めています。"}]
     for m in data["months"]:
         assert set(m) == ip.DOC_KEYS
     assert TOKEN not in r.text                                               # 合言葉をページに書かない

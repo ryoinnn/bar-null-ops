@@ -418,8 +418,8 @@ uv run barnull-sales report --env prod --date 2026-10-19                # 週報
 ## 出資者ポータル（月次損益計算書の閲覧ページ。2026-11-28 追加）
 設計は [investor_portal.md](investor_portal.md)。Cloud Run の `investor-portal`（公開）が、URL の合言葉（`/r/<合言葉>/`）が正しいときだけ、
 専用の非公開バケット（`[investor_portal] bucket`）にある月ごとの数字を表示する。合言葉が違えば、存在しないページと同じ 404。
-毎日のジョブ（10:05）のステップ `investor_portal` が、10日以降に前月分を月次 PDF と同じ集計で作って置く（2026-11 分から。一度置いた月は書き換えない）。
-2026-10 以前は、過去のシート（xlsx）の値を本人の手元で取り込む。金額は git・Slack・ログに出さない（バケットにだけ置く）。
+毎日のジョブ（10:05）のステップ `investor_portal` が、10日以降に、まだ載せていない月（`start_month` から前月まで。`manual_months` を除く）を月次 PDF と同じ集計で作って置く（一度置いた月は書き換えない。PDF が有効なら、PDF が発行済みで合計が同じ月だけ）。
+2026-09 以前は、過去のシート（xlsx）の値を本人の手元で取り込む。2026-10 は最終の数字が決まってから手元の publish で載せる（下の表）。金額は git・Slack・ログに出さない（バケットにだけ置く）。
 
 ### 最初に一度だけ（本人の作業）
 1. `cd C:\Users\ryoui\Documents\bar-null-ops` → `uv run python sales/infra/setup.py investor-portal`（サービスアカウント・バケット・権限・サービスを作る。最後に URL が出る）
@@ -433,9 +433,10 @@ uv run barnull-sales report --env prod --date 2026-10-19                # 週報
 | こんなとき | やること |
 |---|---|
 | URL が漏れた・出資者が抜けた | `investor-portal token --write` で合言葉を作り直す（古い URL は5分以内に見られなくなる）。新しい URL を残る出資者に送り直す |
-| 【出資者ポータル】…を載せました | 前月分を置いた。URL を開いて確かめる（画面に出るまで最大6時間） |
-| 【出資者ポータル】…をまだ載せられません | 月次 PDF が無効のときだけ出る。理由と直し方は「出資者向けの月次資料」の表と同じ |
+| 【出資者ポータル】…を載せました | その月を置いた。URL を開いて確かめる（画面に出るまで最大6時間） |
+| 【出資者ポータル】…をまだ載せられません | 月次 PDF のステップが同じことを知らせないときに出る（PDF が無効、前月より前の月、PDF と合計が違う）。理由と直し方は「出資者向けの月次資料」の表と同じ |
 | 載せた月の数字を直したい | 本人の指示のときだけ。`investor-portal publish --month YYYY-MM`（表示だけ）→ 確かめて `--write --force`。シートの月は `import --dir … --month YYYY-MM --write --force`（画面に出るまで最大6時間） |
+| 2026-10 分を載せる（決済手数料の補いが済み、月次 PDF の数字が決まったあと） | `investor-portal list` で 2026-10 がまだ無いことを確かめる → `investor-portal publish --month 2026-10`（表示だけ。発行済みの PDF の記録があれば合計を突き合わせて表示する。無ければ手元で作った PDF と目で比べる）→ 同じコマンドに `--write`（すでにあるなら `--write --force`）。画面に出るまで最大6時間 |
 | 何が載っているか見たい | `investor-portal list` |
 | 配当金（出資百万円あたり）が変わった | `[investor_portal] dividend_per_million` を直して push（そのあとに載せる月から反映。載せた月は上の「直したい」で） |
 | 止める | `[investor_portal] enabled = false` にして push（載せた月は見えたまま）。ページごと止めるなら `gcloud.cmd run services delete investor-portal --region us-central1 --project barnull-sales`（本人） |

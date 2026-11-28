@@ -120,7 +120,8 @@ def _allowed(token: str) -> bool:
 
 
 def render(months: list[dict], nonce: str) -> str:
-    data = json.dumps({"months": months, "version": ip.VERSION}, ensure_ascii=False)
+    notes = [{"from": m, "text": t} for m, t in ip.NOTES]
+    data = json.dumps({"months": months, "version": ip.VERSION, "notes": notes}, ensure_ascii=False)
     data = data.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     page = TEMPLATE.read_text(encoding="utf-8")
     return (page.replace("{{NONCE}}", html.escape(nonce, quote=True))

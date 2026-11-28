@@ -144,11 +144,13 @@ slack_channel_prod = "C0CKZ500UET"   # #null_investor-report（非公開。2026-
 
 [investor_portal]
 # 出資者ポータル（docs/investor_portal.md）。URL（合言葉つき）を知っている人だけが見る、月次損益計算書の閲覧ページ（Cloud Run の investor-portal）。
-# 毎日のジョブ（10:05）が 10日以降に、前月分を月次 PDF と同じ集計で作り、下のバケットに置く（一度置いた月は書き換えない）。
-# 2026-10 以前は、本人が手元で過去のシート（xlsx）から取り込む（runbook「出資者ポータル」）。金額は git に入れない（バケットにだけ置く）
+# 毎日のジョブ（10:05）が 10日以降に、start_month から前月までのまだ載せていない月を、月次 PDF と同じ集計で作り、下のバケットに置く
+# （一度置いた月は書き換えない。PDF が有効なら、PDF が発行済みで合計が同じ月だけ）。
+# start_month より前は、本人が手元で過去のシート（xlsx）から取り込む（runbook「出資者ポータル」）。金額は git に入れない（バケットにだけ置く）
 enabled = true
 bucket = "barnull-sales-investor-portal"   # 非公開（investor-portal は読むだけ、sales-worker は書く）。setup.py investor-portal で作る
-start_month = "2026-11"        # 毎日のジョブが自動で載せる最初の月（2026-10 まではシートの値。2026-11-28 本人回答）
+start_month = "2026-10"        # ポータルのデータ（月次 PDF と同じ数字）で載せる最初の月。2026-09 まではシートの値（2026-11-28 本人「推奨通り」）
+manual_months = ["2026-10"]    # 自動では載せない月。10月は決済手数料の補い（#null_dev_investor-report）で最終の数字が決まってから、手元の publish で載せる
 issue_day = 10
 renotify_days = 3
 dividend_per_million = 20000   # 配当金（出資百万円あたり）。シートと同じ額。変わったらここを直す（その月より後に載せる月から反映）

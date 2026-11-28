@@ -307,6 +307,22 @@ def cmd_investor_portal(args: argparse.Namespace) -> None:
         doc = ip.from_statement(st, company=s.investor_report.company, store=s.store_name,
                                 dividend_per_million=cfg.dividend_per_million, published=date.today())
         show(doc, st.notes)
+        # 発行済みの月次 PDF（Firestore の investor_reports/YYYY-MM）と合計を突き合わせる（金額は出さない）
+        try:
+            pdf = (_firestore_with_gcloud().collection(ir.COLLECTION).document(args.month).get().to_dict() or {})
+        except Exception as e:
+            pdf = None
+            print(f"    月次 PDF の記録を読めませんでした（{type(e).__name__}）。PDF と同じ数字かを目で確かめてください")
+        if pdf is not None:
+            if pdf.get("status") != "issued":
+                print("    月次 PDF: この月はまだ自動では発行されていません（記録なし）。手元で作った PDF と同じ数字か確かめてください")
+            elif all((pdf.get("totals") or {}).get(k) == st.totals()[k] for k in ip.TOTAL_KEYS):
+                print("    月次 PDF: 発行済みの PDF と合計が同じです")
+            else:
+                print("    月次 PDF: 発行済みの PDF と合計が違います（PDF の発行のあとにデータが変わった）。"
+                      "どちらが正しいか確かめてから載せてください")
+                if args.write and not args.force:
+                    sys.exit("PDF と合計が違うため、書きませんでした（確かめたうえで載せるなら --force）")
         put(doc)
     elif args.action == "token":
         if not args.write:
