@@ -152,4 +152,4 @@ start_month = "2026-11"        # 毎日のジョブが自動で載せる最初�
 issue_day = 10
 renotify_days = 3
 dividend_per_million = 20000   # 配当金（出資百万円あたり）。シートと同じ額。変わったらここを直す（その月より後に載せる月から反映）
-base_url = ""                  # investor-portal の URL（初回のデプロイのあとに入れる。例 https://investor-portal-xxxx-uc.a.run.app）
+base_url = "https://investor-portal-752274rfja-uc.a.run.app"   # investor-portal の URL（2026-11-28 setup.py investor-portal で作成。合言葉は含めない）
