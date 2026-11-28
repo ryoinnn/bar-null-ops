@@ -114,6 +114,12 @@ def test_render_makes_a_one_page_pdf():
     assert ir.file_title("2026-10") == "202610_月次損益計算書（Bar null）.pdf"
 
 
+
+def test_footnote_says_rental_is_in_sales_from_october_2026():
+    note = "2026年10月分から、レンタルスペースの収益を売上高に含めています。"
+    assert note in ir.footnotes("2026-10") and note in ir.footnotes("2027-01")
+    assert note not in ir.footnotes("2026-09")
+
 # ---------- 毎日のジョブのステップ ----------
 
 class FakeDrive:

@@ -42,6 +42,8 @@ CONFIRMED = "確定"
 
 # 販管費の行（出資者向けシートと同じ並びと名前）
 LABOR_OWNER, LABOR_STAFF = "人件費(店長)", "人件費(バイト)"
+# 売上高にレンタルスペースの店舗収益を入れ始めた月（9月までの出資者向け資料には入っていない。2026-11-28 本人）
+RENTAL_IN_SALES_FROM = "2026-10"
 SGA_ORDER = ("地代家賃", "水道光熱費", LABOR_OWNER, LABOR_STAFF, "広告宣伝費", "リース費", "カラオケ費", "備品・消耗品費", "決済手数料",
              "ゴミ回収費", "通信費", "その他")
 # 固定費の項目名（頭の一致）→ 販管費の行。返済・配当の区分は販管費に入れない（費用ではない）
@@ -331,6 +333,15 @@ def file_title(month: str, store: str = "Bar null") -> str:
     return f"{y}{m}_月次損益計算書（{store}）.pdf"
 
 
+def footnotes(month: str) -> list[str]:
+    """PDF の表の下に出す注記。"""
+    out = ["金額は税込（円）。営業日（6:00〜翌6:00）で月ごとに集計しています。"]
+    if month >= RENTAL_IN_SALES_FROM:
+        y, m = RENTAL_IN_SALES_FROM.split("-")
+        out.append(f"{y}年{int(m)}月分から、レンタルスペースの収益を売上高に含めています。")
+    return out
+
+
 def render(st: Statement, *, company: str, store: str = "Bar null", created: date | None = None,
            draft: bool = False) -> bytes:
     """A4 縦1枚の PDF。出資者向けシート（月次損益計算書）と同じ並び。"""
@@ -392,8 +403,7 @@ def render(st: Statement, *, company: str, store: str = "Bar null", created: dat
             style.append(("TEXTCOLOR", (2, r), (2, r), colors.HexColor("#b3261e")))
     table = Table(rows, colWidths=[46 * mm, 74 * mm, 46 * mm], repeatRows=1)
     table.setStyle(TableStyle(style))
-    story += [table, Spacer(1, 5 * mm),
-              Paragraph("金額は税込（円）。営業日（6:00〜翌6:00）で月ごとに集計しています。", note),
+    story += [table, Spacer(1, 5 * mm), *(Paragraph(n, note) for n in footnotes(st.month)),
               Paragraph(f"作成日：{wareki(created or date.today())}", note)]
     doc.build(story)
     return buf.getvalue()

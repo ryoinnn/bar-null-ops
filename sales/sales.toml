@@ -135,7 +135,7 @@ notify = false                 # 取り込みの結果を Slack に知らせな�
 # 出資者向けの月次損益計算書（docs/investor_report.md）。毎日のジョブ（10:05）が 10日以降に前月分を PDF にし、
 # 下のフォルダに置き、#null_investor-report に対象月・PDF・フォルダの URL を投稿する（メンションなし）。障害と補足は #null_system-monitor。
 # フォルダには sales-worker のサービスアカウントの書き込み権限、チャンネルには bot（@barnull_sales）の招待が要る
-enabled = false
+enabled = true                 # 2026-11-28 本人「推奨通り」で 10月分から発行
 drive_folder_id = "1NK0lsgaYapHLPUhsoy1GGCPrS7sQOj6g"   # 共有ドライブ「01_飲食店事業部」の「5_出資者報告/出資者向け_月次損益計算書（Bar null）」（2026-11-23 作成）
 issue_day = 10                 # 給与の確定（10日 9:00）のあと
 renotify_days = 3
