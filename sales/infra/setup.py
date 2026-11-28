@@ -26,6 +26,7 @@ STEP:
   guard-test    billing-guard に試験用の通知を送る（dry モードのときだけ）
   guard-live    billing-guard を本番モード（実際に請求先アカウントを外す）に切り替える
   migrate       2026-10 の整理の移行（MIGRATE の順に実行）
+  investor-portal  出資者ポータル（docs/investor_portal.md）のサービスアカウント・非公開バケット・権限・サービス
 
 --dry-run を付けると、実行せずにコマンドを表示するだけ。秘密の値は表示しない。
 --config で店舗の設定ファイルを選ぶ（省くと Bar null の sales.toml）。店舗ごとの GCP の名前などは、その [infra] に書く。
@@ -474,7 +475,38 @@ def step_guard_live() -> None:
            f"--update-env-vars=GUARD_MODE=live,SLACK_CHANNEL={CFG.slack_channel_prod}")
 
 
-STEPS = {"project": step_project, "budget": step_budget, "apis": step_apis, "registry": step_registry, "secrets": step_secrets,
+# ---------------------------------------------------------------- 出資者ポータル（docs/investor_portal.md）
+INVESTOR = sa("investor-portal")
+
+
+def step_investor_portal() -> None:
+    """出資者ポータルの準備: サービスアカウント、非公開バケット、権限、サービス（最初は Google の見本の画面。push でデプロイされる）。
+    investor-portal はバケットを読むだけ（Firestore・Asana・秘密情報の権限は付けない）。sales-worker はバケットに書く。"""
+    cfg = CFG.investor_portal
+    if not cfg.bucket:
+        sys.exit("[investor_portal] bucket がありません")
+    bucket = f"gs://{cfg.bucket}"
+    ensure_sa(INVESTOR)
+    if not exists("storage", "buckets", "describe", bucket):
+        # 公開しない（public access prevention）・権限はバケット単位だけ・消したものを残さない（無料枠の中に収める）
+        gcloud("storage", "buckets", "create", bucket, f"--location={REGION}", "--default-storage-class=STANDARD",
+               "--uniform-bucket-level-access", "--public-access-prevention", "--soft-delete-duration=0")
+    bind("storage buckets", bucket, INVESTOR, "roles/storage.objectViewer")
+    # sales-worker は新しい月を足すだけ（作る＋読む。消す・上書きする権限は付けない。載せた月を書き換えられないように）
+    bind("storage buckets", bucket, WORKER, "roles/storage.objectCreator")
+    bind("storage buckets", bucket, WORKER, "roles/storage.objectViewer")
+    unbind("storage buckets", bucket, WORKER, "roles/storage.objectUser")   # 以前の版で付けていたら外す（上書き・削除ができる）
+    if not exists("run", "services", "describe", "investor-portal", f"--region={REGION}"):
+        gcloud("run", "deploy", "investor-portal", "--image=us-docker.pkg.dev/cloudrun/container/hello",
+               f"--region={REGION}", f"--service-account={INVESTOR}", "--no-invoker-iam-check", "--max-instances=1")
+    # Cloud Build（sales-deployer）がこのサービスだけを更新し、investor-portal の ID で動かせるように
+    bind("run services", "investor-portal", DEPLOYER, "roles/run.admin", f"--region={REGION}")
+    bind("iam service-accounts", INVESTOR, DEPLOYER, "roles/iam.serviceAccountUser")
+    print(f"\ninvestor-portal の URL: {_service_url('investor-portal')}")
+    print("sales.toml の [investor_portal] base_url にこの URL を入れてください。")
+
+
+STEPS = {"project": step_project, "investor-portal": step_investor_portal, "budget": step_budget, "apis": step_apis, "registry": step_registry, "secrets": step_secrets,
          "secrets-compat": lambda: step_secrets(compat=True), "base": step_base, "iam": step_iam,
          "iam-grant": step_iam_grant, "iam-revoke": step_iam_revoke,
          "square": step_square, "square-open": step_square_open, "square-close": step_square_close, "deployer": step_deployer, "scheduler": step_scheduler, "trigger": step_trigger,

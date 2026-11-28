@@ -398,3 +398,32 @@ uv run barnull-sales report --env prod --date 2026-10-19                # 週報
 - チャンネルへの投稿だけ止める・戻す: `[investor_report] slack_channel_prod = ""` にして push すると、投稿先が `#test_barnull-sales` になる（発行は続く）。コードごと戻すなら、そのコミットを revert して push。
 - 金額は Slack・ログに出さない（URL と理由だけ）。人件費はシートと同じ「人件費(店長)」「人件費(バイト)」の2行で、一人ずつの額は出さない。
 
+
+## 出資者ポータル（月次損益計算書の閲覧ページ。2026-11-28 追加）
+設計は [investor_portal.md](investor_portal.md)。Cloud Run の `investor-portal`（公開）が、URL の合言葉（`/r/<合言葉>/`）が正しいときだけ、
+専用の非公開バケット（`[investor_portal] bucket`）にある月ごとの数字を表示する。合言葉が違えば、存在しないページと同じ 404。
+毎日のジョブ（10:05）のステップ `investor_portal` が、10日以降に前月分を月次 PDF と同じ集計で作って置く（2026-11 分から。一度置いた月は書き換えない）。
+2026-10 以前は、過去のシート（xlsx）の値を本人の手元で取り込む。金額は git・Slack・ログに出さない（バケットにだけ置く）。
+
+### 最初に一度だけ（本人の作業）
+1. `cd C:\Users\ryoui\Documents\bar-null-ops` → `uv run python sales/infra/setup.py investor-portal`（サービスアカウント・バケット・権限・サービスを作る。最後に URL が出る）
+2. 出た URL を `sales.toml` の `[investor_portal] base_url` に入れる（Claude に頼んでもよい）。
+3. 過去のシートを取り込む: `cd sales; uv run python -m barnull_sales.cli investor-portal import --dir <xlsx のフォルダ>`（表示だけ）→ 数字を確かめて、同じコマンドに `--write`。
+   ファイル名は `YYYYMM_月次損益計算書.xlsx`。Bar null の行だけを取り込む（ほかの店の行は除いて合計を計算し直す）。シートの販管費計・売上総利益と合わなければ止まる。
+4. push（Cloud Build が `investor-portal` を本物の画面でデプロイする）。
+5. 合言葉を作る: `uv run python -m barnull_sales.cli investor-portal token --write` → 表示された URL を出資者に送る（チャット・Git・Slack には貼らない）。
+
+### よくある対応
+| こんなとき | やること |
+|---|---|
+| URL が漏れた・出資者が抜けた | `investor-portal token --write` で合言葉を作り直す（古い URL は5分以内に見られなくなる）。新しい URL を残る出資者に送り直す |
+| 【出資者ポータル】…を載せました | 前月分を置いた。URL を開いて確かめる（画面に出るまで最大6時間） |
+| 【出資者ポータル】…をまだ載せられません | 月次 PDF が無効のときだけ出る。理由と直し方は「出資者向けの月次資料」の表と同じ |
+| 載せた月の数字を直したい | 本人の指示のときだけ。`investor-portal publish --month YYYY-MM`（表示だけ）→ 確かめて `--write --force`。シートの月は `import --dir … --month YYYY-MM --write --force`（画面に出るまで最大6時間） |
+| 何が載っているか見たい | `investor-portal list` |
+| 配当金（出資百万円あたり）が変わった | `[investor_portal] dividend_per_million` を直して push（そのあとに載せる月から反映。載せた月は上の「直したい」で） |
+| 止める | `[investor_portal] enabled = false` にして push（載せた月は見えたまま）。ページごと止めるなら `gcloud.cmd run services delete investor-portal --region us-central1 --project barnull-sales`（本人） |
+| ページが 503（表示できません） | バケットを読めていない。`investor-portal` のサービスアカウントにバケットの読み取り権限があるか（`setup.py investor-portal` をもう一度）|
+
+- 手元のコマンドは、本人の gcloud のログイン（`gcloud.cmd auth login`）でバケットを読み書きする。切れていたらログインし直す。
+- バケットは公開しない（public access prevention）。investor-portal はバケットを読むだけで、Firestore・Asana・秘密情報の権限を持たない。

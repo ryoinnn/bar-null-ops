@@ -141,3 +141,15 @@ issue_day = 10                 # 給与の確定（10日 9:00）のあと
 renotify_days = 3
 company = "株式会社0x0（サザン代官山）"
 slack_channel_prod = "C0CKZ500UET"   # #null_investor-report（非公開。2026-11-24 作成）。空・dry_run のあいだは #test_barnull-sales
+
+[investor_portal]
+# 出資者ポータル（docs/investor_portal.md）。URL（合言葉つき）を知っている人だけが見る、月次損益計算書の閲覧ページ（Cloud Run の investor-portal）。
+# 毎日のジョブ（10:05）が 10日以降に、前月分を月次 PDF と同じ集計で作り、下のバケットに置く（一度置いた月は書き換えない）。
+# 2026-10 以前は、本人が手元で過去のシート（xlsx）から取り込む（runbook「出資者ポータル」）。金額は git に入れない（バケットにだけ置く）
+enabled = true
+bucket = "barnull-sales-investor-portal"   # 非公開（investor-portal は読むだけ、sales-worker は書く）。setup.py investor-portal で作る
+start_month = "2026-11"        # 毎日のジョブが自動で載せる最初の月（2026-10 まではシートの値。2026-11-28 本人回答）
+issue_day = 10
+renotify_days = 3
+dividend_per_million = 20000   # 配当金（出資百万円あたり）。シートと同じ額。変わったらここを直す（その月より後に載せる月から反映）
+base_url = ""                  # investor-portal の URL（初回のデプロイのあとに入れる。例 https://investor-portal-xxxx-uc.a.run.app）

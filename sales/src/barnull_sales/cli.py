@@ -224,6 +224,106 @@ def cmd_purchase_fetch(args: argparse.Namespace) -> None:
 def _firestore_with_gcloud():
     """この PC の gcloud のログイン（ご本人のアカウント）で Firestore に接続する。"""
     import os
+def cmd_investor_portal(args: argparse.Namespace) -> None:
+    """出資者ポータル（docs/investor_portal.md）を手元で操作する。--write を付けたときだけバケットに書く。
+    import: 過去のシート（xlsx）を取り込む／publish: ポータルのデータから1か月分を作る／token: URL の合言葉を作り直す／list: 一覧。"""
+    from datetime import date, datetime
+    from pathlib import Path
+
+    from . import investor_portal as ip
+    from . import investor_report as ir
+
+    s = settings()
+    cfg = s.investor_portal
+    if not cfg.bucket:
+        sys.exit("[investor_portal] bucket がありません")
+    bucket = ip.Bucket(cfg.bucket, ip.token_fn())
+
+    def show(doc: dict, notes=()) -> None:
+        print(f"{doc['month']}（{doc['source']}）期間 {doc['period'][0]}〜{doc['period'][1]}")
+        print(f"    売上高 {ip_yen(doc['sales'])}  売上原価 {ip_yen(doc['cogs'])}  売上総利益 {ip_yen(doc['gross'])}")
+        for k, v in doc["sga"]:
+            print(f"    {k:<10} {ip_yen(v):>12}")
+        print(f"    販管費計 {ip_yen(doc['sga_total'])}  営業利益 {ip_yen(doc['operating'])}  "
+              f"配当金（出資百万円あたり） {'—' if doc['dividend_per_million'] is None else ip_yen(doc['dividend_per_million'])}")
+        for n in notes:
+            print("    補足:", n)
+
+    def put(doc: dict) -> None:
+        if not args.write:
+            return
+        if ip.write_month(bucket, doc, force=args.force):
+            print(f"    → 書きました（{ip.month_object(doc['month'])}）")
+        else:
+            print("    → すでにあるので書きませんでした（書き換えるときは --force）")
+
+    for name in ("until", "month"):
+        v = getattr(args, name)
+        if v is not None and not ip.MONTH_RE.match(v):
+            sys.exit(f"--{name} は YYYY-MM で指定してください（例 2026-09）")
+    if args.write and args.env != "prod":
+        sys.exit("テスト用の Asana の数字は、出資者が見るバケットに書けません（--env prod で）")
+
+    if args.action == "import":
+        if not args.dir:
+            sys.exit("--dir に過去のシート（YYYYMM_月次損益計算書.xlsx）のフォルダを指定してください")
+        files = sorted(Path(args.dir).glob("*.xlsx"))
+        if not files:
+            sys.exit(f"{args.dir} に xlsx がありません")
+        until = args.until or ir.prev_month(date.fromisoformat(f"{cfg.start_month}-15"))
+        docs = []
+        for f in files:
+            month = ip.sheet_month(f)
+            # --month を指定したときは、その月だけ（--until の範囲は見ない）
+            if not month or (month != args.month if args.month else month > until):
+                why = f"--month {args.month} ではない" if args.month else f"{until} より後"
+                print(f"{f.name}: 対象外（{why}、またはファイル名に YYYYMM_ が無い）")
+                continue
+            vals, notes = ip.parse_sheet(ip.read_xlsx(f), month, store=s.store_name)
+            if vals["company"] != s.investor_report.company:   # 会社名は設定の名前に統一する
+                notes.append(f"会社名がシートでは「{vals['company']}」（設定の名前で載せます）")
+            vals["company"] = s.investor_report.company
+            doc = ip.make_doc(**vals, store=s.store_name, source="sheet", published=date.today().isoformat())
+            docs.append(doc)
+            show(doc, notes)
+        if args.month and not docs:
+            sys.exit(f"{args.month} のシートがありません")
+        for doc in docs:   # 全部読めたときだけ書く
+            put(doc)
+    elif args.action == "publish":
+        from .asana import AsanaAPI
+
+        if not args.month:
+            sys.exit("--month YYYY-MM を指定してください")
+        st = ir.build(ir.load(AsanaAPI(secret("ASANA_PAT")), s.asana_ids, args.env), args.month, date.today())
+        if st.problems:
+            for p in st.problems:
+                print("そろっていない:", p)
+            sys.exit(2)
+        doc = ip.from_statement(st, company=s.investor_report.company, store=s.store_name,
+                                dividend_per_million=cfg.dividend_per_million, published=date.today())
+        show(doc, st.notes)
+        put(doc)
+    elif args.action == "token":
+        if not args.write:
+            sys.exit("合言葉を作り直すと、今の URL は5分以内に見られなくなります。よければ --write を付けて実行してください")
+        token = ip.new_token()
+        bucket.put(ip.ACCESS_OBJECT, json.dumps(ip.access_doc(token, datetime.now(s.tz))).encode(), only_new=False)
+        base = cfg.base_url.rstrip("/") or "https://（investor-portal の URL）"
+        print("新しい URL（出資者に送ってください。チャットや Git には貼らないでください）:")
+        print(f"{base}/r/{token}/")
+    elif args.action == "list":
+        for doc in ip.read_months(bucket):
+            print(f"{doc['month']}  {doc['source']:<6} 公開 {doc['published']}  営業利益 {ip_yen(doc['operating'])}")
+
+
+def ip_yen(v) -> str:
+    from decimal import ROUND_HALF_UP, Decimal
+
+    n = int(Decimal(str(v)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    return f"-¥{-n:,}" if n < 0 else f"¥{n:,}"
+
+
     import subprocess
 
     from google.cloud import firestore
@@ -413,3 +513,12 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    ipo = sub.add_parser("investor-portal", help="出資者ポータル（取り込み・出し直し・合言葉・一覧。--write で書く）")
+    ipo.add_argument("action", choices=["import", "publish", "token", "list"])
+    ipo.add_argument("--dir", help="import: 過去のシート（YYYYMM_月次損益計算書.xlsx）のあるフォルダ")
+    ipo.add_argument("--until", help="import: 取り込む最後の月（YYYY-MM。既定は start_month の前の月）")
+    ipo.add_argument("--month", help="publish: 対象月（YYYY-MM）／import: その月のシートだけを取り込む")
+    ipo.add_argument("--env", choices=["test", "prod"], default="prod")
+    ipo.add_argument("--write", action="store_true", help="バケットに書く（付けなければ表示だけ）")
+    ipo.add_argument("--force", action="store_true", help="すでにある月も書き換える（本人の指示のときだけ）")
+    ipo.set_defaults(func=cmd_investor_portal)

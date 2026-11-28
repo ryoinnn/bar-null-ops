@@ -159,6 +159,18 @@ class InvestorReportConfig:
 
 
 @dataclass(frozen=True)
+class InvestorPortalConfig:
+    """出資者ポータル（[investor_portal]。docs/investor_portal.md）。毎日のジョブが10日以降に前月分をバケットに置く。"""
+    enabled: bool = False
+    bucket: str = ""                     # 見せてよい数字だけを置く非公開バケット（investor-portal は読むだけ、sales-worker は書く）
+    start_month: str = "2026-11"         # 毎日のジョブが自動で載せる最初の月（それより前は本人が手元で過去のシートから取り込む）
+    issue_day: int = 10                  # この日以降に前月分を載せる（月次 PDF と同じ）
+    renotify_days: int = 3               # 「まだ載せられません」の知らせ直しの間隔（月次 PDF が無効のときだけ知らせる）
+    dividend_per_million: int | None = None   # 配当金（出資百万円あたり）。ポータルのデータに無いので設定から出す。空なら行を出さない
+    base_url: str = ""                   # investor-portal の URL（合言葉の URL を表示するときに使う）
+
+
+@dataclass(frozen=True)
 class Settings:
     dry_run: bool
     project: str
@@ -205,6 +217,7 @@ class Settings:
     purchase: PurchaseConfig = PurchaseConfig()
     supplies: SuppliesConfig = SuppliesConfig()
     investor_report: InvestorReportConfig = InvestorReportConfig()
+    investor_portal: InvestorPortalConfig = InvestorPortalConfig()
 
     @property
     def labor_channel(self) -> str:
@@ -285,6 +298,7 @@ def load_settings(path: Path | None = None) -> Settings:
         purchase=_pick(PurchaseConfig, c.get("purchase", {})),
         supplies=_pick(SuppliesConfig, c.get("supplies", {})),
         investor_report=_pick(InvestorReportConfig, c.get("investor_report", {})),
+        investor_portal=_pick(InvestorPortalConfig, c.get("investor_portal", {})),
     )
 
 

@@ -6,6 +6,7 @@
 |                        |                | → staff_sync → attendance_approvals → attendance_overrides → attendance_resync → payroll → payroll_adjustments |
 | /jobs/daily            | 毎日 10:05      | deposit_alerts → unpaid_reminders → delete_old_events → secret_expiry |
 |                        |                | → investor_report（10日以降に前月分の出資者向け資料）                    |
+|                        |                | → investor_portal（10日以降に前月分を出資者ポータルに載せる）             |
 | /jobs/weekly           | 毎週月曜 9:10   | weekly_report                                                         |
 
 1つのステップが失敗しても、次のステップは動かす。失敗は health が数え、続いたら Slack に知らせる。
@@ -23,6 +24,7 @@ from . import (
     attendance,
     deposits,
     health,
+    investor_portal,
     investor_report,
     labor_hooks,
     logs,
@@ -126,5 +128,6 @@ def weekly_report(deps: Deps) -> dict:
 DAILY_STEPS = [("deposit_alerts", deposits.deposit_alerts), ("unpaid_reminders", unpaid.reminders),
                ("delete_old_events", delete_old_events),
                ("secret_expiry", monitor.expiry),   # 期限のある秘密情報（[[monitor.expiry]]）
-               ("investor_report", investor_report.step)]   # 10日以降に前月分の出資者向け資料（docs/investor_report.md）
+               ("investor_report", investor_report.step),   # 10日以降に前月分の出資者向け資料（docs/investor_report.md）
+               ("investor_portal", investor_portal.step)]   # 10日以降に前月分を出資者ポータルに載せる（docs/investor_portal.md）
 WEEKLY_STEPS = [("weekly_report", weekly_report)]

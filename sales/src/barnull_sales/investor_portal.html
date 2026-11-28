@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>月次損益計算書 | Bar null</title>
+<!-- 出資者ポータル {{VERSION}}（docs/investor_portal.md）。見た目は社内ポータル（AWS Console 風）にそろえる。
+     外部のフォント・スクリプトは読まない（URL の合言葉をほかのサイトに渡さないため）。データは文字として入れる（HTML としては入れない）。 -->
+<style nonce="{{NONCE}}">
+:root{
+  --accent:#1d8102; --nav-active:#ec7211; --primary:#ff9900; --primary-hover:#ec7211; --on-primary:#16191f;
+  --label:#16191f; --label-2:#545b64; --label-3:#6f7479; --red:#d13212;
+  --separator:#eaeded; --border:#d5dbdb; --border-input:#aab7b8; --fill:#f2f3f3; --band:#f2f3f3;
+  --bg-base:#f2f3f3; --card:#ffffff; --topnav:#16191f; --topnav-text:#ffffff; --topnav-2:#c6c6c6; --brand:#FF2D6F;
+  --shadow-card:0 1px 1px 0 rgba(0,0,0,.25), 1px 1px 1px 0 rgba(0,0,0,.12), -1px 1px 1px 0 rgba(0,0,0,.12);
+  --font:"BIZ UDPGothic","Hiragino Kaku Gothic ProN","Yu Gothic UI","Yu Gothic",Meiryo,Roboto,"Helvetica Neue",Arial,sans-serif;
+  --topnav-h:40px; --sidenav-w:248px;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --accent:#6cc867; --nav-active:#ff9900; --primary:#ff9900; --primary-hover:#ffb84d; --on-primary:#111111;
+  --label:#e6e6e6; --label-2:#a8a8a8; --label-3:#8c8c8c; --red:#f07167;
+  --separator:#333333; --border:#3d3d3d; --border-input:#6b6b6b; --fill:#232323; --band:#232323;
+  --bg-base:#111111; --card:#1b1b1b; --topnav:#000000; --topnav-text:#f2f2f2; --topnav-2:#b3b3b3;
+  --shadow-card:0 0 0 1px #2c2c2c;
+}}
+:root[data-theme="dark"]{
+  --accent:#6cc867; --nav-active:#ff9900; --primary:#ff9900; --primary-hover:#ffb84d; --on-primary:#111111;
+  --label:#e6e6e6; --label-2:#a8a8a8; --label-3:#8c8c8c; --red:#f07167;
+  --separator:#333333; --border:#3d3d3d; --border-input:#6b6b6b; --fill:#232323; --band:#232323;
+  --bg-base:#111111; --card:#1b1b1b; --topnav:#000000; --topnav-text:#f2f2f2; --topnav-2:#b3b3b3;
+  --shadow-card:0 0 0 1px #2c2c2c;
+}
+*{box-sizing:border-box}
+html,body{margin:0;overflow-x:clip}
+body{background:var(--bg-base);color:var(--label);font:14px/1.6 var(--font);-webkit-text-size-adjust:100%}
+a{color:var(--accent)}
+button,select{font:inherit}
+:focus-visible{outline:2px solid var(--nav-active);outline-offset:2px}
+/* 上部バー */
+.topnav{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:12px;height:var(--topnav-h);
+  padding:0 max(16px,env(safe-area-inset-right)) 0 max(12px,env(safe-area-inset-left));background:var(--topnav);color:var(--topnav-text);border-bottom:1px solid #000}
+.tn-menu{display:none;width:34px;height:34px;border:0;border-radius:2px;background:none;color:inherit;cursor:pointer;place-items:center}
+.tn-menu:hover{background:rgba(255,255,255,.1)}
+.tn-menu svg{width:20px;height:20px}
+.tn-logo{display:inline-flex;align-items:center;gap:10px;font-weight:700;font-size:15px;white-space:nowrap}
+.tn-logo .mark{width:22px;height:22px;border-radius:6px;background:var(--brand);display:grid;place-items:center;color:#fff;font-size:12px;font-style:normal;line-height:1}
+.tn-logo span{font-weight:400;color:var(--topnav-2);font-size:14px}
+.tn-right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.tn-right label{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--topnav-2)}
+.tn-right select{background:#2a2a2a;color:#f2f2f2;border:1px solid #6b6b6b;border-radius:2px;padding:3px 6px;min-height:28px;font-size:13px}
+.btn{min-height:28px;padding:3px 12px;border-radius:2px;border:1px solid #6b6b6b;background:transparent;color:inherit;cursor:pointer;font-size:13px;font-weight:700}
+.btn:hover{background:rgba(255,255,255,.1)}
+/* 本体 */
+.layout{display:grid;grid-template-columns:var(--sidenav-w) minmax(0,1fr);min-height:calc(100vh - var(--topnav-h))}
+.sidenav{position:sticky;top:var(--topnav-h);height:calc(100vh - var(--topnav-h));overflow:auto;background:var(--card);border-right:1px solid var(--separator);padding:20px 0 24px}
+.sn-head{padding:0 24px 14px;margin-bottom:8px;border-bottom:1px solid var(--separator)}
+.sn-head b{display:block;font-size:17px;line-height:22px}
+.sn-head small{display:block;font-size:12px;line-height:16px;color:var(--label-2);margin-top:4px}
+.sn-sec{padding:12px 24px 4px;font-size:12px;line-height:16px;font-weight:700;color:var(--label-2)}
+.sn-list{list-style:none;margin:0;padding:0}
+.sn-item{display:block;margin-left:24px;padding:4px 16px 4px 0;color:var(--label-2);text-decoration:none;font-size:14px;line-height:20px}
+.sn-item:hover{color:var(--nav-active)}
+.sn-item[aria-current="page"]{color:var(--nav-active);font-weight:700}
+.sn-foot{padding:20px 24px 0;font-size:12px;color:var(--label-3)}
+.scrim{display:none}
+.main{min-width:0;padding:0 max(24px,env(safe-area-inset-right)) 40px 24px}
+.crumbs{display:flex;flex-wrap:wrap;gap:4px 8px;padding:16px 0 4px;font-size:14px;color:var(--label-2)}
+.crumbs .sep{color:var(--label-3)}
+h1{margin:4px 0 16px;font-size:24px;line-height:30px;font-weight:700}
+/* 本文: PDF のような1枚 */
+.paper{max-width:760px;background:var(--card);box-shadow:var(--shadow-card);padding:40px 44px 36px}
+.paper h2{margin:0 0 28px;text-align:center;font-size:22px;letter-spacing:.08em}
+.meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;margin-bottom:10px;font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{border:1px solid var(--border);padding:6px 10px;vertical-align:middle}
+thead th{background:var(--band);font-weight:700;text-align:center}
+td.amt{text-align:right;white-space:nowrap;width:30%}
+td.cat{width:30%}
+tr.sum td{background:var(--band);font-weight:700}
+tr.subtotal td{font-weight:700}
+td.neg{color:var(--red)}
+tr.gap td{border:0;padding:6px 0}
+.empty{max-width:760px;background:var(--card);box-shadow:var(--shadow-card);padding:32px;color:var(--label-2)}
+@media (max-width:900px){
+  .tn-menu{display:inline-grid}
+  .tn-logo span{display:none}
+  .tn-right label span{display:none}
+  .layout{grid-template-columns:minmax(0,1fr)}
+  .sidenav{position:fixed;left:0;top:var(--topnav-h);z-index:35;width:min(280px,84vw);transform:translateX(-102%);visibility:hidden;
+    transition:transform 200ms ease,visibility 0s linear 200ms;box-shadow:0 4px 16px rgba(0,0,0,.2)}
+  .sidenav.open{transform:none;visibility:visible;transition:transform 200ms ease,visibility 0s}
+  .scrim{position:fixed;inset:var(--topnav-h) 0 0 0;z-index:34;background:rgba(15,20,26,.4)}
+  .scrim.open{display:block}
+  .main{padding:0 max(16px,env(safe-area-inset-right)) 32px max(16px,env(safe-area-inset-left))}
+  .paper{padding:24px 16px}
+  th,td{padding:6px 6px;font-size:13px}
+}
+@media (prefers-reduced-motion: reduce){.sidenav{transition:none!important}}
+@media print{
+  @page{size:A4;margin:18mm}
+  :root{--label:#000;--border:#999;--band:#f1f1ef;--red:#b3261e;--card:#fff}
+  body{background:#fff}
+  .topnav,.sidenav,.scrim,.crumbs,h1{display:none!important}
+  .layout{display:block}
+  .main{padding:0}
+  .paper{box-shadow:none;padding:0;max-width:none}
+}
+</style>
+</head>
+<body>
+<header class="topnav">
+  <button type="button" class="tn-menu" id="menubtn" aria-label="月の一覧を開く" aria-expanded="false" aria-controls="sidenav">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
+  <div class="tn-logo"><i class="mark" aria-hidden="true">N</i>Bar null<span>出資者向け</span></div>
+  <div class="tn-right">
+    <label><span>表示</span><select id="theme" aria-label="表示の明るさ"><option value="auto">自動</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
+    <button type="button" class="btn" id="print">印刷</button>
+  </div>
+</header>
+<div class="layout">
+  <nav class="sidenav" id="sidenav" aria-label="月の一覧">
+    <div class="sn-head"><b>月次損益計算書</b><small id="company"></small></div>
+    <div id="months"></div>
+    <div class="sn-foot">版 {{VERSION}}</div>
+  </nav>
+  <div class="scrim" id="scrim"></div>
+  <main class="main" id="main">
+    <nav class="crumbs" aria-label="現在の場所"><span>月次損益計算書</span><span class="sep" aria-hidden="true">›</span><span id="crumb"></span></nav>
+    <h1 id="title"></h1>
+    <div id="body"></div>
+  </main>
+</div>
+<script type="application/json" id="data">{{DATA}}</script>
+<script nonce="{{NONCE}}">
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  var data = { months: [] };
+  try { data = JSON.parse($("data").textContent) || data; } catch (_) {}
+  var months = (data.months || []).slice().sort(function (a, b) { return a.month < b.month ? 1 : -1; });   // 新しい月が上
+
+  /* ---------- 表示の明るさ（右上） ---------- */
+  var THEME_KEY = "bn-investor-theme";
+  function applyTheme(v) { if (v === "light" || v === "dark") document.documentElement.setAttribute("data-theme", v); else document.documentElement.removeAttribute("data-theme"); }
+  var saved = "auto";
+  try { saved = localStorage.getItem(THEME_KEY) || "auto"; } catch (_) {}
+  $("theme").value = saved === "light" || saved === "dark" ? saved : "auto";
+  applyTheme($("theme").value);
+  $("theme").addEventListener("change", function () { applyTheme(this.value); try { localStorage.setItem(THEME_KEY, this.value); } catch (_) {} });
+  $("print").addEventListener("click", function () { window.print(); });
+
+  /* ---------- 数字と日付 ---------- */
+  function yen(v) {   // 円未満は四捨五入（シートの表示と同じ）。負は -¥
+    var n = Math.round(Math.abs(Number(v)) + 1e-9) * (Number(v) < 0 ? -1 : 1);
+    if (n === 0) n = 0;
+    return (n < 0 ? "-¥" : "¥") + Math.abs(n).toLocaleString("ja-JP");
+  }
+  function wareki(iso) { var p = iso.split("-").map(Number); return "令和" + (p[0] - 2018) + "年" + p[1] + "月" + p[2] + "日"; }
+  function monthLabel(m) { var p = m.split("-"); return Number(p[0]) + "年" + Number(p[1]) + "月"; }
+
+  /* ---------- サイドナビ（年ごとの月） ---------- */
+  var links = {};
+  function buildNav() {
+    var box = $("months"); box.textContent = "";
+    var year = null, ul = null;
+    months.forEach(function (d) {
+      var y = d.month.slice(0, 4);
+      if (y !== year) { year = y; box.appendChild(el("div", "sn-sec", Number(y) + "年")); ul = el("ul", "sn-list"); box.appendChild(ul); }
+      var li = el("li"), a = el("a", "sn-item", Number(d.month.slice(5)) + "月");
+      a.href = "#" + d.month;
+      a.addEventListener("click", function () { closeNav(); });
+      li.appendChild(a); ul.appendChild(li); links[d.month] = a;
+    });
+    if (months.length) $("company").textContent = months[0].company;
+  }
+
+  /* ---------- 本文（シートと同じ表） ---------- */
+  function row(tbody, cells, cls) {
+    var tr = el("tr", cls || null);
+    cells.forEach(function (c) {
+      var td = el("td", c.cls || null, c.text);
+      if (c.span) td.colSpan = c.span;
+      if (c.rows) td.rowSpan = c.rows;
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  }
+  function amt(v) { return { text: yen(v), cls: "amt" + (Math.round(Number(v)) < 0 ? " neg" : "") }; }
+  function render(d) {
+    var body = $("body"); body.textContent = "";
+    Object.keys(links).forEach(function (k) { links[k].removeAttribute("aria-current"); });
+    if (!d) {
+      $("title").textContent = "月次損益計算書"; $("crumb").textContent = "";
+      body.appendChild(el("div", "empty", "まだ表示できる月はありません。"));
+      return;
+    }
+    if (links[d.month]) links[d.month].setAttribute("aria-current", "page");
+    $("title").textContent = monthLabel(d.month); $("crumb").textContent = monthLabel(d.month);
+    document.title = "月次損益計算書 " + monthLabel(d.month) + " | " + d.store;
+    var paper = el("article", "paper");
+    paper.setAttribute("aria-label", monthLabel(d.month) + "の月次損益計算書");
+    paper.appendChild(el("h2", null, "月次損益計算書"));
+    var meta = el("div", "meta");
+    meta.appendChild(el("span", null, d.company));
+    meta.appendChild(el("span", null, "（期間：" + wareki(d.period[0]) + "～" + wareki(d.period[1]) + "）"));
+    paper.appendChild(meta);
+    var table = el("table"), thead = el("thead"), tr = el("tr");
+    var th1 = el("th", null, "勘定科目"); th1.colSpan = 2; th1.scope = "col";
+    var th2 = el("th", null, "金額"); th2.scope = "col";
+    tr.appendChild(th1); tr.appendChild(th2); thead.appendChild(tr); table.appendChild(thead);
+    var tb = el("tbody");
+    row(tb, [{ text: "売上高", cls: "cat" }, { text: "売上高（" + d.store + "）" }, amt(d.sales)]);
+    row(tb, [{ text: "売上原価", cls: "cat" }, { text: "売上原価（" + d.store + "）" }, amt(d.cogs)]);
+    row(tb, [{ text: "売上総利益", span: 2 }, amt(d.gross)], "sum");
+    d.sga.forEach(function (line, i) {
+      var cells = [{ text: line[0] }, amt(line[1])];
+      if (i === 0) cells.unshift({ text: "販売費及び一般管理費", cls: "cat", rows: d.sga.length + 1 });
+      row(tb, cells);
+    });
+    row(tb, [{ text: "販管費計" }, amt(d.sga_total)], "subtotal");
+    row(tb, [{ text: "営業利益", span: 2 }, amt(d.operating)], "sum");
+    if (d.dividend_per_million != null) {
+      row(tb, [{ text: "", span: 3 }], "gap");
+      row(tb, [{ text: "配当金（出資百万円あたり）", span: 2 }, amt(d.dividend_per_million)]);
+    }
+    table.appendChild(tb); paper.appendChild(table); body.appendChild(paper);
+  }
+  function current() {
+    var m = "";
+    try { m = decodeURIComponent((location.hash || "").slice(1)); } catch (_) {}   // 壊れた #（例 #%）でも最新の月を出す
+    for (var i = 0; i < months.length; i++) if (months[i].month === m) return months[i];
+    return months[0] || null;
+  }
+
+  /* ---------- 狭い画面: 月の一覧は左から出る引き出し ---------- */
+  function openNav() { $("sidenav").classList.add("open"); $("scrim").classList.add("open"); $("menubtn").setAttribute("aria-expanded", "true"); }
+  function closeNav() { $("sidenav").classList.remove("open"); $("scrim").classList.remove("open"); $("menubtn").setAttribute("aria-expanded", "false"); }
+  $("menubtn").addEventListener("click", function () { $("sidenav").classList.contains("open") ? closeNav() : openNav(); });
+  $("scrim").addEventListener("click", closeNav);
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeNav(); });
+
+  buildNav();
+  render(current());
+  window.addEventListener("hashchange", function () { render(current()); window.scrollTo(0, 0); });
+})();
+</script>
+</body>
+</html>

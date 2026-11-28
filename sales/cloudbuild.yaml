@@ -54,7 +54,23 @@ steps:
       - ${_WEBHOOK_SECRETS}
       - --set-env-vars=ROLE=webhook,SALES_TOML=/app/${_SALES_TOML},GIT_SHA=${_TAG}
 
+  # 出資者ポータル（docs/investor_portal.md）。公開（URL の合言葉で守る）。専用バケットを読むだけ。秘密情報は渡さない。
+  # このプロジェクトが _INVESTOR_PROJECT のときだけデプロイする（福岡のトリガーも同じ cloudbuild.yaml を使うため）。
+  # 先に setup.py investor-portal でサービスアカウント・バケット・権限を作っておく
+  - id: deploy-investor-portal
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        if [ "${PROJECT_ID}" != "${_INVESTOR_PROJECT}" ]; then echo "出資者ポータルはこのプロジェクトでは使わない"; exit 0; fi
+        gcloud run deploy investor-portal --image=${_IMAGE}:${_TAG} --region=${_REGION} \
+          --service-account=investor-portal@${PROJECT_ID}.iam.gserviceaccount.com \
+          --no-invoker-iam-check --max-instances=1 --memory=512Mi --clear-secrets \
+          --set-env-vars=ROLE=investor-portal,SALES_TOML=/app/${_SALES_TOML},GIT_SHA=${_TAG}
+
 substitutions:
+  _INVESTOR_PROJECT: barnull-sales   # 出資者ポータルを置くプロジェクト（Bar null だけ）
   _DIR: sales                    # リポジトリの中の sales/（手で sales/ だけを送るときは "."）
   _REGION: us-central1
   _IMAGE: us-central1-docker.pkg.dev/${PROJECT_ID}/sales/sales
