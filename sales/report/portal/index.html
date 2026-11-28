@@ -119,6 +119,8 @@ body{margin:0}
     "cost-staff": { title: "人件費", page: "pages/staff.html", parent: "cost-var", gated: true },
     "cost-purchase": { title: "仕入", page: "pages/purchase.html", parent: "cost-var", gated: true },
     "cost-supplies": { title: "備品・消耗品", page: "pages/supplies.html", parent: "cost-var", gated: true },
+    /* 過去実績（月次の資料の写し。費用を含むので、コスト管理と同じく持ち主・Editor だけ。契約 §3d） */
+    history: { title: "過去実績", page: "pages/history.html", parent: "home", gated: true },
   };
   const GROUPS = { "cost-root": { title: "コスト管理", first: "cost" } };   // パンくずとサイドナビだけの見出し（ページは持たない）
   const ALIAS = { "cost-other": "cost-fixed" };
@@ -218,6 +220,7 @@ body{margin:0}
         });
       }
       li(top, sub);
+      li(navLink("history", "過去実績", key, "parent"));
     }
     // パンくず（ホーム › コスト管理 › 変動費 › 仕入）
     const cr = $("crumbs"); cr.textContent = "";

@@ -268,6 +268,7 @@ test("ledger: 売上・レンタル・費目を月ごとに集計し、そろっ
   const pages = [
     page([slip("S1", "2026-10-03", 50000, { fee: 1500 }), slip("S2", "2026-10-03", 30000), slip("S3", "2026-10-10", 9999, { status: "対象外" }),
           slip("RS-IB-202610", "2026-10-31", 0, { payout: 40000 }), slip("S4", "2026-11-02", 20000)]),
+    ...(BN.IDS.hist.prod ? [page([])] : []),   // 過去実績（空。本番の台帳があるときだけ読む）
     page([fixedTask("家賃", { amount: 60000, start: "2026-01" })]),
     page([payTask("2026-10", 20000), payTask("2026-11", 5000, { status: "見込み" })]),
     page([purTask("P-1", "2026-10-05", 10000), purTask("M-1", null, 0), purTask("P-2", "2026-10-20", 999, { status: "対象外" }), purTask("P-3", "2026-11-09", 3000)]),
@@ -275,8 +276,8 @@ test("ledger: 売上・レンタル・費目を月ごとに集計し、そろっ
   ];
   const L = BN.ledger.create("prod"); let steps = 0;
   assert.equal(await BN.ledger.load(mcpOf(pages, log), L, { step: () => steps++ }), true);
-  assert.equal(steps, 5);
-  assert.deepEqual(j(log.map((l) => l.input.project)), [BN.IDS.slips.prod, BN.IDS.fixed.prod, BN.IDS.payroll.prod, BN.IDS.purchase.prod, BN.IDS.supplies.prod]);
+  assert.equal(steps, 6);
+  assert.deepEqual(j(log.map((l) => l.input.project)), [BN.IDS.slips.prod, ...(BN.IDS.hist.prod ? [BN.IDS.hist.prod] : []), BN.IDS.fixed.prod, BN.IDS.payroll.prod, BN.IDS.purchase.prod, BN.IDS.supplies.prod]);
   const now = Date.UTC(2026, 10, 15, 3);   // 2026-11-15 12:00 JST
   const oct = j(BN.ledger.month(L, "2026-10", now));
   assert.equal(oct.sales, 80000); assert.equal(oct.rent, 40000); assert.equal(oct.revenue, 120000); assert.equal(oct.slipCount, 2);
@@ -298,7 +299,7 @@ test("ledger: 売上・レンタル・費目を月ごとに集計し、そろっ
 test("ledger: 読めなかった費目は null（0 円にしない）。伝票だけの読み込みは費用を読まない", async () => {
   const { BN } = load();
   const L = BN.ledger.create("test");
-  await BN.ledger.load(mcpOf([page([slip("S1", "2026-11-02", 20000)]), { code: "not_granted" }, page([payTask("2026-11", 1000)]), page([]), page([])]), L);
+  await BN.ledger.load(mcpOf([page([slip("S1", "2026-11-02", 20000)]), page([]), { code: "not_granted" }, page([payTask("2026-11", 1000)]), page([]), page([])]), L);   // 2つ目は過去実績（空）
   const m = j(BN.ledger.month(L, "2026-11", Date.UTC(2026, 10, 15, 3)));
   assert.equal(m.c.fixed.s, "error"); assert.equal(m.fixed, null); assert.equal(m.complete, false); assert.equal(m.profit, null);
   assert.equal(L.fixedError.code, "not_granted");
@@ -338,4 +339,136 @@ test("前月の行: 今月は差を出さない。費用は増えたら赤（neg
   const cost = j(BN.prevRows(100, 80, "2026-10", false, true)), sales = j(BN.prevRows(100, 80, "2026-10", false, false));
   assert.equal(cost[1][1], "+¥20"); assert.equal(cost[1][3].cls, "neg"); assert.equal(sales[1][3].cls, "pos");
   assert.equal(j(BN.prevRows(80, 80, "2026-10", false, true))[1][1], "±¥0");
+});
+
+/* ---------- 過去実績（BN.hist・BN.ledger。contract.md §3d）。金額は架空 ---------- */
+const histTask = (m, code, item, kind, v, o = {}) => ({ name: `${m} ${item}`, custom_fields: [cf("過去実績ID", `H-${m.replace("-", "")}-${code}`), cf("対象月", m), cf("科目", item),
+  cf("過去実績区分", { enum: kind }), cf("金額（資料）", v), cf("資料の期間", o.period ?? `${m}-01〜${m}-28`), cf("出典", `${m.replace("-", "")}_月次損益計算書.xlsx`),
+  cf("並び順", o.order ?? 1), cf("過去実績ステータス", { enum: o.status || "有効" }), cf("店舗", o.store ?? null)] });
+/* 1か月分の資料（2026-07 以降の形）。売上 1000、原価 200、販管費 = 地代 300 + 店長 100 + バイト 50 + 広告 20 + 手数料 25.5 + 通信 4.5 = 500、営業利益 300 */
+const histMonthTasks = (m, o = {}) => [
+  histTask(m, "sales_null", "売上高（Bar null）", "売上高", 1000, { order: 1 }),
+  histTask(m, "cogs_null", "売上原価（Bar null）", "売上原価", 200, { order: 2 }),
+  histTask(m, "gross", "売上総利益", "合計", 800, { order: 3 }),
+  histTask(m, "rent", "地代家賃", "販管費", 300, { order: 4 }),
+  histTask(m, "labor_owner", "人件費(店長)", "販管費", 100, { order: 5 }),
+  histTask(m, "labor_staff", "人件費(バイト)", "販管費", 50, { order: 6 }),
+  histTask(m, "ad", "広告宣伝費", "販管費", 20, { order: 7 }),
+  histTask(m, "fee", "決済手数料", "販管費", o.fee ?? 25.5, { order: 8 }),
+  histTask(m, "comm", "通信費", "販管費", 4.5, { order: 9 }),
+  histTask(m, "sga_total", "販管費合計", "合計", 500, { order: 10 }),
+  histTask(m, "operating", "営業利益", "合計", o.operating ?? 300, { order: 11 }),
+  histTask(m, "dividend", "配当金（出資百万円あたり）", "配当", 20000, { order: 12 }),
+];
+const NOW = Date.UTC(2026, 10, 15, 3);   // 2026-11-15 12:00 JST
+async function histLedger(histRows, extra = {}) {
+  const { BN } = load(), log = [];
+  const pages = [page([slip("S1", "2026-09-05", 7777), slip("S2", "2026-10-03", 50000, { fee: 1500 })]), page(histRows),
+    page([fixedTask("家賃", { amount: 60000, start: "2026-01" })]), page([payTask("2026-10", 20000)]),
+    page([purTask("P-1", "2026-08-05", 10000), purTask("P-2", "2026-10-05", 10000)]), page([supTask("2026-08-03", 100), supTask("2026-10-07", 2000)])];
+  if (extra.histError) pages[1] = extra.histError;
+  const L = BN.ledger.create("test");
+  await BN.ledger.load(mcpOf(pages, log), L);
+  return { BN, L, log };
+}
+
+test("過去実績: 資料の行を月ごとにまとめ、対象外・月の無い行を除く。店舗のある行（別の店）は other に分ける", () => {
+  const { BN } = load();
+  const rows = [...histMonthTasks("2026-07"), histTask("2026-07", "comm", "通信費", "販管費", 9, { status: "対象外", order: 99 }),
+    histTask("2026-07", "rent", "地代家賃", "販管費", 9, { store: "node" }), histTask("2026-7", "rent", "地代家賃", "販管費", 9)].map(BN.hist.parse);
+  assert.equal(rows[0].code, "sales_null"); assert.equal(rows[0].amount, 1000); assert.equal(rows[7].amount, 25.5);
+  const by = j(BN.hist.byMonth(rows));
+  assert.deepEqual(Object.keys(by), ["2026-07"]);
+  assert.equal(by["2026-07"].rows.length, 12); assert.equal(by["2026-07"].rows[11].code, "dividend", "並び順のとおり");
+  assert.deepEqual(by["2026-07"].other.map((r) => [r.code, r.store]), [["rent", "node"]]);
+  assert.equal(by["2026-07"].source, "202607_月次損益計算書.xlsx");
+});
+
+test("過去実績: 境目までの月は資料の値。費目はシステムの分け方で、売上 − 費用 ＝ 資料の営業利益", async () => {
+  const { BN, L, log } = await histLedger([...histMonthTasks("2026-07"), ...histMonthTasks("2026-09"), ...histMonthTasks("2026-10", { operating: 300 })]);
+  assert.equal(log[1].input.project, BN.IDS.hist.test, "伝票の次に過去実績を読む");
+  assert.equal(L.histState, "ok");
+  const jul = j(BN.ledger.month(L, "2026-07", NOW));
+  assert.equal(jul.hist.s, "ok"); assert.equal(jul.revenue, 1000); assert.equal(jul.sales, 1000); assert.equal(jul.rent, 0);
+  assert.equal(jul.c.purchase.v, 200); assert.equal(jul.c.labor.v, 70, "人件費 ＝ バイト ＋ 広告宣伝費（バック）"); assert.equal(jul.c.fee.v, 25.5); assert.equal(jul.c.supplies.v, 0, "行の無い費目は 0 円");
+  assert.equal(jul.fixed, 404.5, "固定費 ＝ 地代家賃 ＋ 人件費(店長) ＋ 通信費");
+  assert.deepEqual(jul.c.fixed.f.items.map((i) => [i.name, i.category, i.kind]), [["地代家賃", "家賃・共益費", "過去実績"], ["人件費(店長)", "その他", "過去実績"], ["通信費", "契約・サービス", "過去実績"]]);
+  assert.equal(jul.known, 700); assert.equal(jul.profit, 300); assert.equal(jul.hist.operating, 300); assert.equal(jul.hist.mismatch, false);
+  assert.equal(jul.complete, true); assert.equal(jul.settled, true);
+  ["labor", "purchase", "supplies", "fee", "fixed", "rent"].forEach((k) => assert.equal(jul.c[k].s, "ok", k));
+  // 9月はシステムの伝票（7,777）や仕入があっても、資料の値だけ（混ぜない）
+  const sep = j(BN.ledger.month(L, "2026-09", NOW));
+  assert.equal(sep.revenue, 1000); assert.equal(sep.c.purchase.v, 200);
+  // 10月（境目の後）はシステムの値。資料の値は比べるために残る
+  const oct = j(BN.ledger.month(L, "2026-10", NOW));
+  assert.equal(oct.hist, undefined); assert.equal(oct.revenue, 50000); assert.equal(oct.c.labor.v, 20000);
+  const cmp = j(BN.hist.compare(L, "2026-10"));
+  assert.equal(cmp.revenue, 1000); assert.equal(cmp.profit, 300);
+  assert.equal(BN.hist.compare(L, "2026-09"), null, "境目までの月は比べる相手ではない（そのまま出している）");
+  // 資料の無い境目までの月（8月）はシステムの記録
+  const aug = j(BN.ledger.month(L, "2026-08", NOW));
+  assert.equal(aug.hist, undefined); assert.equal(aug.c.purchase.v, 10000);
+});
+
+test("過去実績: 営業利益が内訳と合わない月・金額が空の行のある月を知らせる", async () => {
+  const blank = histMonthTasks("2026-06"); blank[7] = histTask("2026-06", "fee", "決済手数料", "販管費", null, { order: 8 });
+  const { BN, L } = await histLedger([...histMonthTasks("2026-07", { operating: 299 }), ...blank]);
+  const jul = j(BN.ledger.month(L, "2026-07", NOW));
+  assert.equal(jul.hist.mismatch, true); assert.equal(jul.profit, 300, "利益は内訳から計算した値");
+  const jun = j(BN.ledger.month(L, "2026-06", NOW));
+  assert.equal(jun.c.fee.s, "partial"); assert.equal(jun.c.labor.s, "ok"); assert.equal(jun.complete, false); assert.equal(jun.profit, null);
+  assert.deepEqual(jun.hist.blank, ["決済手数料"]);
+});
+
+test("過去実績: 読み込み中・読めなかったときは、境目までの月に 0 円を出さない。閲覧だけの人・台帳の無い環境はこれまでどおり", async () => {
+  const { BN, L } = await histLedger([], { histError: { code: "not_granted" } });
+  assert.equal(L.histState, "error");
+  const jul = j(BN.ledger.month(L, "2026-07", NOW));
+  assert.equal(jul.hist.s, "error"); assert.equal(jul.revenue, null); assert.equal(jul.c.labor.s, "error"); assert.equal(jul.profit, null);
+  const oct = j(BN.ledger.month(L, "2026-10", NOW));
+  assert.equal(oct.revenue, 50000, "境目の後は影響しない");
+  const W = BN.ledger.create("test");
+  assert.equal(j(BN.ledger.month(W, "2026-07", NOW)).hist.s, "wait", "読み込みの前");
+  const V = BN.ledger.create("test");
+  await BN.ledger.load(mcpOf([page([slip("S1", "2026-07-02", 20000)])]), V, { cost: false });
+  const v = j(BN.ledger.month(V, "2026-07", NOW));
+  assert.equal(v.hist, undefined); assert.equal(v.revenue, 20000, "閲覧だけの人は過去実績を読まない");
+  const { BN: B2 } = load();
+  const P = B2.ledger.create("prod"); B2.IDS.hist.prod = "";
+  await B2.ledger.load(mcpOf([page([]), page([]), page([]), page([]), page([])]), P);
+  assert.equal(P.histState, "none"); assert.equal(j(B2.ledger.month(P, "2026-07", NOW)).hist, undefined);
+  assert.equal(BN.hist.UNTIL, "2026-09");
+});
+
+test("過去実績: 別の店（SPICE DRINK）の行は数えず、営業利益はその分を除いて突き合わせる", async () => {
+  // 2026-01: Bar null 売上 1000・原価 200、SPICE 売上 99・原価 9。資料の営業利益 ＝ (1099 − 209) − 500 ＝ 390。Bar null の分 ＝ 390 − 99 + 9 ＝ 300
+  const m = "2026-01", base = histMonthTasks(m, { operating: 390 });
+  const spice = [histTask(m, "sales_spice", "売上高（SPICE DRINK by//nu）", "売上高", 99, { order: 1.5, store: "SPICE DRINK by//nu" }),
+    histTask(m, "sales_total", "売上高合計", "合計", 1099, { order: 1.6 }),
+    histTask(m, "cogs_spice", "売上原価（SPICE DRINK by//nu）", "売上原価", 9, { order: 2.5, store: "SPICE DRINK by//nu" })];
+  const { BN, L } = await histLedger([...base, ...spice]);
+  const jan = j(BN.ledger.month(L, m, NOW));
+  assert.equal(jan.revenue, 1000, "SPICE の売上・売上高合計は数えない"); assert.equal(jan.c.purchase.v, 200);
+  assert.equal(jan.profit, 300); assert.equal(jan.hist.operating, 300); assert.equal(jan.hist.sheetOperating, 390); assert.equal(jan.hist.calc, 300);
+  assert.equal(jan.hist.mismatch, false); assert.equal(jan.hist.other.length, 2);
+});
+
+test("過去実績: 金額が空の行がある月は「合わない」にしない。境目をまたぐ比べ方に使う印", async () => {
+  const blank = histMonthTasks("2026-06"); blank[0] = histTask("2026-06", "sales_null", "売上高（Bar null）", "売上高", null, { order: 1 });
+  const { BN, L } = await histLedger(blank);
+  const jun = j(BN.ledger.month(L, "2026-06", NOW));
+  assert.equal(jun.revenue, null); assert.equal(jun.hist.mismatch, false, "空の行があれば突き合わせない"); assert.deepEqual(jun.hist.blank, ["売上高（Bar null）"]);
+  assert.equal(jun.profit, null);
+});
+
+test("過去実績: SPICE 以外の店舗の行は営業利益の突き合わせに使わず、Bar null の行が無い月は資料の月にしない", async () => {
+  const m = "2026-07", rows = [...histMonthTasks(m), histTask(m, "x", "福岡の売上", "売上高", 5000, { store: "node", order: 99 }),
+    histTask("2026-08", "x", "福岡の売上", "売上高", 5000, { store: "node" }),
+    histTask(m, "sales_spice", "売上高（SPICE DRINK by//nu）", "売上高", null, { store: "SPICE DRINK by//nu", order: 1.5 })];
+  const { BN, L } = await histLedger(rows);
+  const jul = j(BN.ledger.month(L, m, NOW));
+  assert.equal(jul.hist.operating, 300, "node の行は営業利益を変えない"); assert.equal(jul.hist.mismatch, false);
+  assert.deepEqual(jul.hist.blank, ["売上高（SPICE DRINK by//nu）"], "SPICE の金額が空なら一部のみ"); assert.equal(jul.complete, false);
+  const aug = j(BN.ledger.month(L, "2026-08", NOW));
+  assert.equal(aug.hist, undefined, "ほかの店の行だけの月はシステムの記録"); assert.equal(aug.c.purchase.v, 10000);
 });

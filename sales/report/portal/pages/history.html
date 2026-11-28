@@ -1,0 +1,118 @@
+<!-- 過去実績（出資者向けの月次損益計算書の写し）。index.html の殻が fetch して差し込む。ルートは #history（コスト管理と同じく持ち主・Editor だけ）。
+     約束: id は「hs-」で始める／スタイルは .pg-hist の下／script は type="module"。
+     データは Asana「Bar null 過去実績」（契約 docs/profit/contract.md §3d）。読み込みと月のまとめは common.js（BN.readAll・BN.hist）。
+     資料の行をそのまま（科目・合計・配当金）月ごとに並べる。ダッシュボードで使うのは BN.hist.UNTIL までの月（以降はシステムの記録と比べる用）。 -->
+<style>
+.pg-hist{display:flex;flex-direction:column;gap:18px;max-width:1240px}
+.pg-hist .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:14px 18px}
+.pg-hist .toolbar h1{margin:0}
+.pg-hist .tb-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto}
+.pg-hist .tablewrap{overflow-x:auto}
+.pg-hist table.ht{border-collapse:collapse;font-size:13px;min-width:100%}
+.pg-hist table.ht th,.pg-hist table.ht td{padding:6px 10px;border-bottom:1px solid var(--separator);white-space:nowrap}
+.pg-hist table.ht thead th{position:sticky;top:0;background:var(--bg-2,var(--fill));font-weight:650;text-align:right}
+.pg-hist table.ht th.item,.pg-hist table.ht td.item{position:sticky;left:0;background:var(--bg-2,var(--fill));text-align:left;z-index:1}
+.pg-hist table.ht thead th.item{z-index:2}
+.pg-hist table.ht td.n{text-align:right}
+.pg-hist table.ht tr.tot td{font-weight:700}
+.pg-hist table.ht tr.grp td{color:var(--label-2);font-size:12px;font-weight:650;padding-top:12px}
+.pg-hist table.ht th.cmp,.pg-hist table.ht td.cmp{color:var(--label-2)}
+.pg-hist table.ht td.item{white-space:normal;min-width:9em;max-width:12em}   /* 狭い画面で固定の列が表を覆わないように折り返す */
+.pg-hist table.ht td.item small{display:block;font-weight:500;font-size:11px;color:var(--label-2)}
+.pg-hist table.ht tr.cmp td{color:var(--label-2)}   /* 別の店の行（数えない） */
+.pg-hist table.ht th small{display:block;font-weight:500;font-size:11px;color:var(--label-2)}
+.pg-hist table.ht td.ng{color:var(--red)}
+.pg-hist .note{margin:0;font-size:12.5px;color:var(--label-2)}
+.pg-hist .neg{color:var(--red)}
+</style>
+
+<div class="pad pg-hist" id="hs-root">
+  <header class="toolbar lg">
+    <div><h1>過去実績</h1><div class="sub" id="hs-sub" hidden></div></div>
+    <div class="tb-tools"><a class="btn tinted" id="hs-asana" href="#" target="_blank" rel="noopener" hidden>Asana で開く</a></div>
+  </header>
+  <div id="hs-notice"></div>
+  <section class="card lg lg--text">
+    <h2>月次の資料の値（月・科目単位）</h2>
+    <p class="note" id="hs-cap"></p>
+    <div class="tablewrap" id="hs-table"><p class="empty">読み込み中です。</p></div>
+  </section>
+  <details class="defs"><summary>数字の定義</summary><p class="foot" id="hs-foot"></p></details>
+</div>
+
+<script type="module">
+const BN = window.BN;   // 共通部品（common.js）
+const $ = (id) => document.getElementById(id);
+const use = (n) => (window.claude && window.claude.use) ? window.claude.use(n) : Promise.resolve(null);
+const el = (t, c, txt) => { const e = document.createElement(t); if (c) e.className = c; if (txt != null) e.textContent = txt; return e; };
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const yen = (v) => v == null ? "—" : (v < 0 ? "−¥" : "¥") + Math.abs(Math.round(v)).toLocaleString("ja-JP");
+const exact = (v) => v == null ? "" : Number(v).toLocaleString("ja-JP", { maximumFractionDigits: 6 });
+const mLabel = (m) => `${+m.slice(0, 4)}年${+m.slice(5, 7)}月`;
+/* 行の並び（資料の並び）。知らない行コードは区分の終わり（合計の行の前）に置く */
+const ORDER = ["sales_null", "sales_spice", "sales_total", "cogs_null", "cogs_spice", "cogs_total", "gross", "rent", "utility", "labor_owner", "labor_staff", "ad",
+  "lease", "karaoke", "supplies", "fee", "garbage", "comm", "sga_total", "operating", "dividend"];
+const KIND_RANK = { "売上高": 1.5, "売上原価": 4.5, "販管費": 17.5, "合計": 19.5, "配当": 21 };
+const rankOf = (r) => { const i = ORDER.indexOf(r.code); return i >= 0 ? i : (KIND_RANK[r.kind] ?? 99); };
+const GROUPS = { sales_null: "売上高", cogs_null: "売上原価", rent: "販売費及び一般管理費" };   // この行の前に見出し
+
+const st = { env: BN.env.get(), version: -1, mcp: undefined, hist: null, error: null, empty: false };
+
+async function load() {
+  const live = BN.gen("history"), env = BN.env.get();
+  Object.assign(st, { env, version: BN.version(), hist: null, error: null, empty: false }); render();
+  if (!BN.IDS.hist[env]) { st.empty = true; render(); return; }
+  if (!st.mcp) { st.mcp = await use("mcp").catch(() => null); if (!live()) return; }
+  if (!st.mcp) { st.error = BN.fail("server_not_connected"); st.version = -1; render(); return; }
+  try {
+    const tasks = await BN.readAll(st.mcp, BN.IDS.hist[env], { required: BN.hist.FIELDS });
+    if (!live()) return;
+    st.hist = BN.hist.byMonth(tasks.map(BN.hist.parse));
+  } catch (e) { if (!live()) return; st.error = e; }
+  render();
+}
+
+function render() {
+  $("hs-sub").textContent = st.env === "test" ? "テスト用のデータ" : ""; $("hs-sub").hidden = st.env !== "test";
+  const a = $("hs-asana"); a.hidden = !BN.IDS.hist[st.env]; a.href = `https://app.asana.com/0/${BN.IDS.hist[st.env]}/list`;
+  const nb = $("hs-notice"), box = $("hs-table"); nb.textContent = ""; box.textContent = "";
+  $("hs-cap").textContent = `出資者向けの月次損益計算書（xlsx）を Asana「Bar null 過去実績」に写したものです。${mLabel(BN.hist.UNTIL)}までの月は、ダッシュボード・コスト管理でこの値を使います（* 印）。それより後の月はシステムの記録で表示し、ここの値は比べるために残しています。`;
+  $("hs-foot").textContent = "値は資料のとおり（Excel の式の結果）。決済手数料は資料では売上×2.5%の計算値、配当金は営業利益×4%（下限2万円）の計算値です。小数のある値は円に丸めて表示し、マウスを載せると元の値が出ます。「SPICE DRINK by//nu」の売上高・売上原価の行は別の店なので、ダッシュボードでは数えず、営業利益もその分を除いて計算し直します（2026-11-28 本人回答）。ダッシュボードでの当てはめ：売上＝売上高（Bar null）、仕入＝売上原価（Bar null）、人件費＝人件費(バイト)＋広告宣伝費、備品・消耗品＝備品・消耗品費、決済手数料＝決済手数料、固定費＝販管費の残り（地代家賃・水道光熱費・人件費(店長)・リース費・カラオケ費・ゴミ回収費・通信費）。";
+  if (st.empty) { box.append(el("p", "empty", "この環境（本番／テスト）には、過去実績の台帳がまだありません。")); return; }
+  if (st.error) { const d = el("div", "notice err"); d.append(el("strong", "", "過去実績を読み込めませんでした"), BN.errText(st.error)); nb.append(d); return; }
+  if (!st.hist) { box.append(el("p", "empty", "読み込み中です。")); return; }
+  const months = Object.keys(st.hist).sort();
+  if (!months.length) { box.append(el("p", "empty", "過去実績の記録がありません。")); return; }
+  // 行 ＝ 科目（資料に出てくる順。区分ごとにまとめる）。月によって無い科目は空欄
+  const items = new Map();
+  const all = (m) => [...st.hist[m].rows, ...st.hist[m].other];   // ほかの店（SPICE DRINK）の行も資料のとおり並べる（ダッシュボードでは数えない）
+  months.forEach((m) => all(m).forEach((r) => {
+    const key = r.code || r.item;
+    if (!items.has(key)) items.set(key, { key, code: r.code, item: r.item, kind: r.kind, rank: rankOf(r), store: r.store });
+  }));
+  const rows = [...items.values()].sort((x, y) => x.rank - y.rank);
+  const val = (m, key) => { const r = all(m).find((x) => (x.code || x.item) === key); return r ? r.amount : undefined; };
+  const checks = months.map((m) => BN.hist.split(st.hist[m]));
+  const cmpCls = (m) => m > BN.hist.UNTIL ? " cmp" : "";
+  let html = `<table class="ht"><thead><tr><th class="item">科目</th>${months.map((m) => `<th class="n${cmpCls(m)}">${esc(mLabel(m))}${m <= BN.hist.UNTIL ? "*" : ""}<small>${esc(m > BN.hist.UNTIL ? "比較用" : (st.hist[m].period || "").replace(/^\d{4}-/, "").replace(/〜\d{4}-/, "〜"))}</small></th>`).join("")}</tr></thead><tbody>`;
+  rows.forEach((r) => {
+    if (GROUPS[r.code]) html += `<tr class="grp"><td class="item">${esc(GROUPS[r.code])}</td>${months.map(() => "<td></td>").join("")}</tr>`;
+    const tot = r.kind === "合計" || r.kind === "配当";
+    html += `<tr class="${tot ? "tot" : ""}${r.store ? " cmp" : ""}"><td class="item">${esc(r.item)}${r.store ? "<small>別の店。Bar null には数えない</small>" : ""}</td>` + months.map((m) => {
+      const v = val(m, r.key);
+      return `<td class="n num${cmpCls(m)}${v != null && v < 0 ? " neg" : ""}"${v != null && !Number.isInteger(v) ? ` title="${esc(exact(v))}"` : ""}>${v === undefined ? "" : yen(v)}</td>`;
+    }).join("") + "</tr>";
+  });
+  html += `<tr class="tot"><td class="item">営業利益（Bar null の分）<small>資料の営業利益 − SPICE の売上高 ＋ SPICE の売上原価</small></td>${months.map((m, i) => `<td class="n num${checks[i].operating < 0 ? " neg" : ""}">${checks[i].operating == null ? "—" : yen(checks[i].operating)}</td>`).join("")}</tr>`;
+  html += `<tr class="grp"><td class="item">確かめ（Bar null の売上 − 費用 ＝ 上の営業利益）</td>${months.map((m, i) => `<td class="n${checks[i].mismatch ? " ng" : ""}">${checks[i].operating == null ? "—" : checks[i].blank.length ? "一部のみ" : checks[i].mismatch ? "合わない" : "合う"}</td>`).join("")}</tr>`;
+  html += "</tbody></table>";
+  box.innerHTML = html;
+  const bad = months.filter((m, i) => checks[i].mismatch);
+  if (bad.length) { const d = el("div", "notice warn"); d.append(el("strong", "", "営業利益が内訳と合わない月があります"), bad.map(mLabel).join("・")); nb.append(d); }
+}
+
+const pageBox = $("hs-root").closest(".page");
+window.addEventListener("portal:env", () => { if (!pageBox || !pageBox.hidden) load(); else { BN.gen("history"); st.version = -1; } });
+window.addEventListener("portal:route", (e) => { if (e.detail && e.detail.key === "history" && (st.version !== BN.version() || st.env !== BN.env.get())) load(); });
+if (document.documentElement.dataset.route === "history") load();
+</script>

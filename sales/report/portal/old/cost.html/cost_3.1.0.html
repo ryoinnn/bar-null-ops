@@ -1,0 +1,412 @@
+<!-- コスト管理の上の3画面（全体・固定費・変動費のダッシュボード）。担当: A。index.html の殻が fetch して差し込む。
+     #cost / #cost-fixed / #cost-var の3つのルートで同じこのページを使い、殻が知らせるルート（data-route と portal:route）で表示を切り替える。
+     約束: id は「cost-」で始める／スタイルは .pg-cost の下（色のトークンだけ :root）／script は type="module"。
+     数える範囲は docs/profit/contract.md（人件費 §2-5 ＝ 給与の合計、固定費 §3c ＝ Asana「Bar null 固定費」、決済手数料 ＝ 伝票の「決済手数料」）。
+     プロジェクトの ID・環境・Asana の読み込み・固定費の計算・営業日は common.js（window.BN）のものを使う（§1b）。 -->
+<style>
+/* 費目の色（--c-labor など）は shared.css に置いた（ホームのダッシュボードと同じ色にするため） */
+.pg-cost{position:relative;display:flex;flex-direction:column;gap:18px;max-width:1240px}
+.pg-cost .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:14px 18px}
+.pg-cost .toolbar h1{margin:0}
+.pg-cost .tb-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto}
+.pg-cost .mstep{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:var(--r-control);background:var(--fill)}
+.pg-cost .mstep button{width:32px;height:32px;border:0;border-radius:8px;background:none;color:var(--label-2);cursor:pointer;font-size:16px}
+.pg-cost .mstep button:hover{background:var(--fill-2)}
+.pg-cost .mstep button[disabled]{opacity:.35;cursor:default}
+.pg-cost .mstep b{min-width:7.5em;text-align:center;font-size:14px}
+.pg-cost select{font:inherit;font-size:13.5px;color:var(--label);background:rgba(var(--lg-tint),.5);border:1px solid var(--lg-rim);border-radius:8px;padding:6px 8px}
+.pg-cost .view{display:flex;flex-direction:column;gap:18px}
+.pg-cost .kpis{grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}
+.pg-cost .kpi .v.na{color:var(--label-3)}
+.pg-cost .cov{display:flex;flex-wrap:wrap;gap:8px}
+.pg-cost .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:18px}
+.pg-cost .grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:14px}
+/* 遷移の箱 */
+.pg-cost .box{display:flex;flex-direction:column;gap:12px;min-width:0}
+.pg-cost .box-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.pg-cost .box-head h2{display:flex;align-items:center;gap:8px}
+.pg-cost .box .big{font-size:clamp(22px,2.6vw,30px);font-weight:700;letter-spacing:-.02em}
+.pg-cost .box .sub{font-size:13px;color:var(--label-2)}
+.pg-cost .box .go{align-self:flex-start;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+.pg-cost .box .go[aria-disabled="true"]{opacity:.55}
+.pg-cost .dot{display:inline-block;width:10px;height:10px;border-radius:3px;flex:none}
+.pg-cost .chip .dot{width:7px;height:7px;border-radius:50%}
+.pg-cost .cat{padding:18px}
+.pg-cost .cat .big{font-size:24px}
+/* 帯（内訳） */
+.pg-cost .band{display:flex;gap:2px;height:14px}
+.pg-cost .band i{display:block;min-width:3px}
+.pg-cost .band i:first-child{border-radius:4px 0 0 4px} .pg-cost .band i:last-child{border-radius:0 4px 4px 0} .pg-cost .band i:only-child{border-radius:4px}
+.pg-cost .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--label-2)}
+.pg-cost .legend span{display:inline-flex;align-items:center;gap:6px}
+.pg-cost .legend .rv{width:14px;height:0;border-top:2px solid var(--c-rev);border-radius:0}
+/* 推移の棒グラフ */
+.pg-cost .chart svg{display:block;width:100%;height:auto;overflow:visible}
+.pg-cost .chart text{fill:var(--label-2);font-family:var(--font);font-size:11px}
+.pg-cost .chart .gl{stroke:var(--separator);stroke-width:1}
+.pg-cost .chart .col{opacity:.5;transition:opacity .15s var(--ease)}
+.pg-cost .chart .col.on,.pg-cost .chart .col:hover{opacity:1}
+.pg-cost .chart .rv{stroke:var(--c-rev);stroke-width:2;stroke-linecap:round}
+.pg-cost .chart .lab{fill:var(--label);font-weight:650}
+.pg-cost .chart .hit{fill:transparent}
+.pg-cost .chart .col{cursor:pointer;outline:none}
+.pg-cost .chart .col:focus-visible .hit{stroke:var(--accent-ring);stroke-width:2}
+.pg-cost details.tbl{margin-top:8px;font-size:13px}
+.pg-cost details.tbl summary{cursor:pointer;color:var(--label-2)}
+/* 横棒（固定費の項目） */
+.pg-cost .hb{display:flex;flex-direction:column;gap:10px}
+.pg-cost .hb-row{display:grid;grid-template-columns:minmax(80px,10em) minmax(0,1fr) auto;gap:10px;align-items:center;font-size:14px}
+.pg-cost .hb-row .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pg-cost .hb-row .t{height:12px;border-radius:0 4px 4px 0;background:var(--c-fixed);min-width:2px}
+.pg-cost .hb-row .v{font-weight:650;text-align:right;white-space:nowrap}
+.pg-cost .hb-row .v small{display:block;font-weight:500;font-size:12px;color:var(--label-2)}
+/* 小さな推移 */
+.pg-cost .spark{display:block;width:100%;height:34px}
+.pg-cost .spark rect{opacity:.45} .pg-cost .spark rect.on{opacity:1}
+.pg-cost .note{margin:0;font-size:12.5px;color:var(--label-2)}
+.pg-cost .hb-row .n small{display:block;font-size:11.5px;color:var(--label-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-cost .mark{display:inline-block;margin-left:6px;padding:0 6px;border-radius:5px;font-size:11px;font-weight:650;background:var(--fill-2);color:var(--label-2);vertical-align:1px}
+.pg-cost .catrows{display:flex;flex-direction:column;gap:10px}
+.pg-cost .catrow{display:grid;grid-template-columns:minmax(90px,8.5em) minmax(0,1fr) auto;gap:10px;align-items:center;font-size:14px}
+.pg-cost .catrow .t{height:12px;border-radius:0 4px 4px 0;min-width:2px}
+.pg-cost .catrow .v{font-weight:650;text-align:right;white-space:nowrap}
+.pg-cost .catrow .v small{font-weight:500;color:var(--label-2);margin-left:6px}
+.pg-cost .exdiv{margin-top:12px;padding-top:10px;border-top:1px solid var(--separator);display:flex;justify-content:space-between;gap:10px;font-size:14px}
+.pg-cost .changes{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.pg-cost .changes li{display:grid;grid-template-columns:4.5em minmax(0,1fr) auto;gap:10px;align-items:baseline;font-size:14px}
+.pg-cost .changes .when{color:var(--label-2);font-size:13px}
+.pg-cost .changes .amt{font-weight:650;white-space:nowrap}
+@media (max-width: 560px){ .pg-cost .toolbar{padding:12px} .pg-cost .mstep b{min-width:6.5em} }
+</style>
+
+<div class="pad pg-cost" id="cost-root">
+  <header class="toolbar lg">
+    <div><h1 id="cost-title">コスト管理</h1><div class="sub" id="cost-sub" hidden></div></div>
+    <div class="tb-tools">
+      <div class="mstep" role="group" aria-label="対象の月">
+        <button type="button" id="cost-prev" aria-label="前の月">‹</button><b id="cost-month" class="num">—</b><button type="button" id="cost-next" aria-label="次の月">›</button>
+      </div>
+      <select id="cost-env" aria-label="読み込むプロジェクト"><option value="prod">本番</option><option value="test">テスト</option></select>
+    </div>
+  </header>
+  <div id="cost-notice"></div>
+
+  <!-- 全体 -->
+  <section class="view" id="cost-v-all" aria-label="コスト全体">
+    <section class="kpis" id="cost-k-all"></section>
+    <div class="cov" id="cost-cov-all"></div>
+    <section class="card lg lg--text chart"><h2>コストの推移</h2><div id="cost-c-all"></div></section>
+    <div class="grid2" id="cost-boxes"></div>
+  </section>
+
+  <!-- 固定費 -->
+  <section class="view" id="cost-v-fixed" aria-label="固定費" hidden>
+    <section class="kpis" id="cost-k-fixed"></section>
+    <div class="grid2">
+      <section class="card lg lg--text"><h2>区分別</h2><div id="cost-fx-cats"></div></section>
+      <section class="card lg lg--text"><h2>項目別</h2><div id="cost-fx-items"></div></section>
+    </div>
+    <div class="grid2">
+      <section class="card lg lg--text"><h2>今後3か月の変わり目</h2><div id="cost-fx-next"></div></section>
+      <section class="card lg lg--text box"><div class="box-head"><h2>項目と金額の編集</h2></div>
+        <a class="btn tinted go" id="cost-fx-asana" href="#" target="_blank" rel="noopener">Asana で開く</a></section>
+    </div>
+  </section>
+
+  <!-- 変動費 -->
+  <section class="view" id="cost-v-var" aria-label="変動費" hidden>
+    <section class="kpis" id="cost-k-var"></section>
+    <div class="grid4" id="cost-cats"></div>
+    <section class="card lg lg--text chart"><h2>変動費の推移</h2><div id="cost-c-var"></div></section>
+  </section>
+
+  <details class="defs"><summary>数字の定義</summary><p class="foot" id="cost-foot">定義：固定費＝Asana「Bar null 固定費」の月額（年払い等は按分。月の途中でも月額のまま表示。返済・配当を含む）／変動費＝人件費（給与の合計。今月は見込み）＋仕入（NIGITA）＋備品・消耗品（カード BAR NULL。明細は1〜2日遅れ）＋決済手数料（Square）／売上合計＝通常営業の伝票金額（未収を含み、取消を除く）＋レンタルの店舗収益（月次確定値のある月だけ）／人件費は給与の記録のある月だけ（無い月は記録なし）／金額は税込</p></details>
+</div>
+
+<script type="module">
+const BN = window.BN;   // 共通部品（common.js）。殻がこのページより先に実行している
+const { todayBiz } = BN;
+
+const $ = (id) => document.getElementById(id);
+const use = (n) => (window.claude && window.claude.use) ? window.claude.use(n) : Promise.resolve(null);
+const el = (t, c, txt) => { const e = document.createElement(t); if (c) e.className = c; if (txt != null) e.textContent = txt; return e; };
+const yen = (v) => v == null ? "—" : "¥" + Math.round(v).toLocaleString("ja-JP");
+const man = (v) => v >= 10000 ? `${(v / 10000).toLocaleString("ja-JP", { maximumFractionDigits: 1 })}万` : Math.round(v).toLocaleString("ja-JP");
+const pc = (x) => x == null || !isFinite(x) ? "—" : `${(x * 100).toFixed(1)}%`;
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+/* 月（YYYY-MM）。「今日」は営業日（BN.todayBiz。6:00 で切り替わる） */
+const addM = (m, n) => { const d = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7) - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+const mLabel = (m) => `${+m.slice(0, 4)}年${+m.slice(5, 7)}月`;
+const mShort = (m) => `${+m.slice(5, 7)}月`;
+const daysIn = (m) => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).getUTCDate();
+const md = (d) => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`;   // YYYY-MM-DD → M/D
+
+const CATS = [   // 変動費の内訳（色は検証済みの順番。固定費はグレー）
+  { key: "labor", name: "人件費", color: "var(--c-labor)", route: "cost-staff" },
+  { key: "purchase", name: "仕入", color: "var(--c-purchase)", route: "cost-purchase" },
+  { key: "supplies", name: "備品・消耗品", color: "var(--c-supplies)", route: "cost-supplies" },
+  { key: "fee", name: "決済手数料", color: "var(--c-fee)", route: null },
+];
+const FIXED = { key: "fixed", name: "固定費", color: "var(--c-fixed)" };
+const FX_CATS = [{ name: "家賃・共益費", color: "var(--fx-rent)" }, { name: "光熱・設備", color: "var(--fx-util)" }, { name: "契約・サービス", color: "var(--fx-svc)" },
+                 { name: "返済・配当", color: "var(--fx-pay)" }, { name: "その他", color: "var(--c-fixed)" }];
+const fxColor = (c) => (FX_CATS.find((x) => x.name === c) || FX_CATS[4]).color;
+const fxCatSum = (f, c) => f.items.filter((i) => (FX_CATS.some((x) => x.name === i.category) ? i.category : "その他") === c).reduce((x, i) => x + i.monthly, 0);
+
+/* env ＝ いま表示しているデータを読んだ環境（保存は BN.env が持つ）。version ＝ 最後に読み込みを始めたときの BN.version() */
+const st = { env: BN.env.get(), version: BN.version(), month: todayBiz().slice(0, 7), view: "cost", mcp: undefined, L: null };
+function resetData() { st.L = BN.ledger.create(st.env); }
+resetData();
+$("cost-env").value = st.env;
+
+/* ---------- 読み込み（BN.ledger。ホームのダッシュボードと同じ集計。読めなかった費目は「読めませんでした」） ---------- */
+async function load() {
+  const live = BN.gen("cost"), env = BN.env.get();   // 後から始めた読み込みだけを画面に反映する（env は途中で読み直さない）
+  st.env = env; st.version = BN.version(); $("cost-env").value = env;
+  resetData(); render();   // 前の環境の数字を残さない
+  if (!st.mcp) { st.mcp = await use("mcp").catch(() => null); if (!live()) return; render(); }   // あとから Asana をつないだ人が、開き直さなくても読めるように
+  if (!st.mcp) { st.version = -1; return; }   // つながっていない。このページに戻ったとき（portal:route）に、もう一度試す
+  const L = st.L;
+  await BN.ledger.load(st.mcp, L, { live: () => live() && st.L === L, step: () => { if (live() && st.L === L) render(); } });
+}
+
+/* ---------- 月ごとの集計（BN.ledger.month。固定費は §3c、仕入・備品消耗品の記録ありは §5、人件費は §2-5） ---------- */
+const monthOf = (m) => BN.ledger.month(st.L, m);
+/* partial ＝ 金額（給与）が空の記録がある月。0 円の「記録済み」にはしない（contract.md §2-5・§5） */
+const STATE_TEXT = BN.ledger.STATE;
+const COV = { ok: "ok", est: "ok" };
+
+/* ---------- 部品 ---------- */
+function kpi(label, value, sub, na) {
+  const k = el("div", "kpi lg lg--text"); k.append(el("span", "lb", label), el("span", "v num" + (na ? " na" : ""), value), el("span", "d", sub || "　")); return k;
+}
+function chip(s, label) { const c = el("span", "chip " + (COV[s] ? "ok" : "miss")); c.append(el("i", "dot"), label); return c; }
+function band(parts, total) {
+  const b = el("div", "band"); b.setAttribute("role", "img"); b.setAttribute("aria-label", parts.map((p) => `${p.name} ${yen(p.v)}`).join("、"));
+  const pos = parts.filter((p) => p.v > 0), sum = pos.reduce((x, p) => x + p.v, 0);   // 幅はプラスの費目どうしの比（返金で合計が 0 以下でも崩れない）
+  pos.forEach((p) => { const i = el("i"); i.style.flex = String(p.v / sum); i.style.background = p.color; i.title = `${p.name} ${yen(p.v)}（${pc(p.v / total)}）`; b.append(i); });
+  return b;
+}
+function legend(items, rev) {
+  const l = el("div", "legend");
+  items.forEach((p) => { const s = el("span"), d = el("i", "dot"); d.style.background = p.color; s.append(d, p.name); l.append(s); });
+  if (rev) { const s = el("span"); s.append(el("i", "dot rv"), "売上合計"); l.append(s); }
+  return l;
+}
+/* 月ごとの積み上げ棒（showRev のときは同じ円の軸に売上合計の目盛りを重ねる。軸は1本）。
+   目盛りは最大値に合わせて細かく刻む（1・2・2.5・5 の刻みで 4〜7 本。値が小さい・無いときも 1万円刻みより細かくしない）。
+   月の列に触れると内訳のポップアップ（BN.popup。全ページ共通の作り）、押すとその月を選ぶ。id はポップアップを留める鍵に使う */
+function stackChart(id, months, series, showRev) {
+  const W = 680, H = 236, L = 50, R = 8, T = 16, B = 26, iw = W - L - R, ih = H - T - B;
+  const vals = months.map((M) => series.map((s) => s.get(M)));
+  const tot = vals.map((v) => v.reduce((x, n) => x + (n || 0), 0));
+  const none = vals.map((v) => v.every((n) => n == null));   // 値が1つも無い月（読み込み中・読めなかった）は、合計を ¥0 と出さない
+  const max = Math.max(40000, ...tot, ...(showRev ? months.map((M) => M.revenue || 0) : [0]));
+  const step = Math.max(10000, (() => { const raw = max / 5, p = Math.pow(10, Math.floor(Math.log10(raw))); return [1, 2, 2.5, 5, 10].find((k) => k * p >= raw) * p; })());
+  const n = Math.max(1, Math.ceil(max / step)), top = step * n;
+  const y = (v) => T + ih - v / top * ih, slot = iw / months.length, bw = Math.min(56, slot * .56);
+  let g = "";
+  for (let i = 0; i <= n; i++) { const v = step * i, yy = y(v); g += `<line class="gl" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text x="${L - 6}" y="${yy + 4}" text-anchor="end">${i ? man(v) : "0"}</text>`; }
+  months.forEach((M, i) => {
+    const x = L + slot * i + (slot - bw) / 2; let base = 0, segs = "";
+    const parts = series.map((s, k) => ({ s, v: vals[i][k] || 0 })).filter((p) => p.v > 0);
+    parts.forEach((p, j) => {
+      const y1 = y(base + p.v), y0 = y(base), h = Math.max(1, y0 - y1 - (j < parts.length - 1 ? 2 : 0));
+      segs += `<rect x="${x}" y="${y1}" width="${bw}" height="${h}" rx="${j === parts.length - 1 ? 4 : 1.5}" fill="${p.s.color}"/>`;
+      base += p.v;
+    });
+    const on = M.m === st.month;
+    const rv = showRev && M.revenue ? `<line class="rv" x1="${x - 6}" x2="${x + bw + 6}" y1="${y(M.revenue)}" y2="${y(M.revenue)}"/>` : "";
+    const lab = on && tot[i] ? `<text class="lab" x="${x + bw / 2}" y="${y(tot[i]) - 6}" text-anchor="middle">${man(tot[i])}</text>` : "";
+    g += `<g class="col${on ? " on" : ""}" data-i="${i}">${segs}${rv}${lab}<text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle"${on ? ' class="lab"' : ""}>${mShort(M.m)}</text>` +
+         `<rect class="hit" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T}"/></g>`;
+  });
+  const wrap = el("div");
+  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="月ごとの推移">${g}</svg>`;
+  const body = (i) => {
+    const M = months[i], rows = series.map((s, k) => [s.name, vals[i][k] == null ? "—" : yen(vals[i][k]), null, { color: s.color }]);
+    rows.push(["合計", none[i] ? "—" : yen(tot[i]), null, { tot: true }]);
+    if (showRev) { rows.push("sep", ["売上合計", yen(M.revenue)]); if (M.revenue && !none[i]) rows.push(["売上に対する割合", pc(tot[i] / M.revenue)]); }
+    return POP.body(mLabel(M.m) + (M.m === todayBiz().slice(0, 7) ? BN.CUR_MARK : ""), rows);
+  };
+  wrap.querySelectorAll(".col").forEach((c) => {
+    const i = +c.dataset.i, m = months[i].m;
+    c.setAttribute("aria-label", `${mLabel(m)}の内訳`);
+    POP.attach(c, `${id}:${m}`, () => body(i), () => { if (st.month !== m) { st.month = m; render(); } });
+  });
+  wrap.append(legend(series, showRev));
+  // 表で見る
+  const d = el("details", "tbl"), s = el("summary", "", "表で見る"), tw = el("div", "tablewrap"), t = el("table", "rtable");
+  t.innerHTML = `<thead><tr><th>月</th>${series.map((x) => `<th class="n">${esc(x.name)}</th>`).join("")}<th class="n">合計</th>${showRev ? '<th class="n">売上合計</th>' : ""}</tr></thead><tbody>` +
+    months.map((M, i) => `<tr><td>${esc(mLabel(M.m))}</td>${series.map((x, k) => `<td class="n num">${vals[i][k] == null ? "—" : yen(vals[i][k])}</td>`).join("")}<td class="n num">${none[i] ? "—" : yen(tot[i])}</td>${showRev ? `<td class="n num">${yen(M.revenue)}</td>` : ""}</tr>`).join("") + "</tbody>";
+  tw.append(t); d.append(s, tw); wrap.append(d);
+  return wrap;
+}
+function spark(months, get, color) {
+  const vals = months.map((M) => get(M) || 0), mx = Math.max(1, ...vals), W = 120, H = 34, bw = W / vals.length;
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">` +
+    vals.map((v, i) => { const h = v ? Math.max(2, v / mx * (H - 2)) : 1; return `<rect class="${months[i].m === st.month ? "on" : ""}" x="${i * bw + bw * .18}" y="${H - h}" width="${bw * .64}" height="${h}" rx="2" fill="${color}"><title>${esc(mShort(months[i].m))} ${yen(v)}</title></rect>`; }).join("") + "</svg>";
+}
+
+/* ---------- 表示 ---------- */
+const VIEWS = { cost: ["cost-v-all", "コスト管理"], "cost-fixed": ["cost-v-fixed", "固定費"], "cost-var": ["cost-v-var", "変動費"] };
+const POP = BN.popup("cost-root");   // グラフのポップアップ（全ページ共通の作り）
+function render() {
+  POP.reset();   // 描き直す前に閉じる（押して留めた月は出し直す）
+  const view = VIEWS[st.view] ? st.view : "cost";
+  Object.entries(VIEWS).forEach(([k, [id]]) => { $(id).hidden = k !== view; });
+  $("cost-title").textContent = VIEWS[view][1];
+  $("cost-month").textContent = mLabel(st.month);
+  $("cost-next").disabled = st.month >= todayBiz().slice(0, 7);
+  const cur = st.month === todayBiz().slice(0, 7);
+  $("cost-sub").textContent = st.env === "test" ? "テスト用のデータ" : ""; $("cost-sub").hidden = st.env !== "test";   // 月は右上に出ているので、見出しの下には出さない
+  const nb = $("cost-notice"); nb.textContent = "";
+  if (st.mcp === null) { nb.append(noticeBox("Asana につながっていません", "claude.ai で Asana を接続すると、人件費・決済手数料・売上が表示されます。")); }
+  else {
+    // 読めなかった種類。同じ文面は1つにまとめる
+    const errs = new Map();
+    [["伝票", st.L.error], ["固定費", st.L.fixedError], ["給与", st.L.payrollError], ["仕入", st.L.purchaseError], ["備品・消耗品", st.L.suppliesError]].forEach(([name, e]) => {
+      if (!e) return; const t = BN.errText(e); errs.set(t, [...(errs.get(t) || []), name]);
+    });
+    errs.forEach((names, t) => nb.append(noticeBox(`${names.join("・")}を読み込めませんでした`, t)));
+    // 本番で伝票が 4 日以上入っていないときは、数字が古いことを知らせる
+    const ago = st.env === "prod" && st.L.lastSlip ? BN.dayDiff(st.L.lastSlip, todayBiz()) : 0;
+    if (ago >= 4) nb.append(noticeBox("データが古い可能性があります", `最後の伝票は ${md(st.L.lastSlip)}（${ago}日前）です。伝票の取り込みが止まっているか、営業の無い日が続いています。`));
+  }
+  const months = []; for (let i = 5; i >= 0; i--) months.push(monthOf(addM(st.month, -i)));
+  const M = months[months.length - 1];
+  if (view === "cost") renderAll(M, months); else if (view === "cost-fixed") renderFixed(M, months); else renderVar(M, months);
+}
+function noticeBox(title, body) { const d = el("div", "notice"); d.append(el("strong", "", title), body); return d; }
+const ratioText = (v, M) => M.revenue ? `売上合計の ${pc(v / M.revenue)}` : "売上合計がまだありません";
+
+function renderAll(M, months) {
+  const k = $("cost-k-all"); k.textContent = "";
+  k.append(
+    kpi("コスト合計", yen(M.known), M.known == null ? "　" : M.complete ? (M.est ? "人件費は見込み" : "") : "記録済みの分", M.known == null),
+    kpi("固定費", M.fixed == null ? "—" : yen(M.fixed), M.fixed == null ? STATE_TEXT[M.c.fixed.s] : ratioText(M.fixed, M), M.fixed == null),
+    kpi("変動費", yen(M.varKnown), M.varKnown == null ? "　" : ratioText(M.varKnown, M), M.varKnown == null),
+    kpi("売上に対するコスト", M.revenue && M.known != null ? pc(M.known / M.revenue) : "—", M.revenue ? `売上合計 ${yen(M.revenue)}` + (M.complete ? "" : "・記録済みの分") : "", !(M.revenue && M.known != null)));
+  const cv = $("cost-cov-all"); cv.textContent = "";
+  [...CATS, FIXED].forEach((c) => { const s = M.c[c.key].s; if (s !== "ok") cv.append(chip(s, `${c.name}：${STATE_TEXT[s] || s}`)); });   // 記録済みの費目は出さない（そろっていないものだけ知らせる）
+  const series = [...CATS.map((c) => ({ ...c, get: (X) => X.c[c.key].v })), { ...FIXED, get: (X) => X.c.fixed.v }];
+  const ch = $("cost-c-all"); ch.textContent = ""; ch.append(stackChart("all", months, series, true));
+  // 遷移の箱（固定費・変動費）
+  const bx = $("cost-boxes"); bx.textContent = "";
+  const fb = el("section", "card lg lg--text box"), fh = el("div", "box-head"), fh2 = el("h2"), fd = el("i", "dot"); fd.style.background = FIXED.color; fh2.append(fd, "固定費"); fh.append(fh2);
+  fb.append(fh, el("div", "big num", M.fixed == null ? "—" : yen(M.fixed)), el("div", "sub", M.fixed == null ? STATE_TEXT[M.c.fixed.s] : `月額・${M.c.fixed.f.items.length}項目・コストの ${pc(M.fixed / (M.known || 1))}・返済・配当を除くと ${yen(M.fixed - fxCatSum(M.c.fixed.f, "返済・配当"))}`));
+  if (M.c.fixed.f.items.length) { fb.append(band(FX_CATS.map((c) => ({ name: c.name, v: fxCatSum(M.c.fixed.f, c.name), color: c.color })), M.fixed)); fb.append(legend(FX_CATS.filter((c) => fxCatSum(M.c.fixed.f, c.name)))); }
+  const fa = el("a", "btn go", "固定費を見る"); fa.href = "#cost-fixed"; fb.append(fa);
+  const vb = el("section", "card lg lg--text box"), vh = el("div", "box-head"), vh2 = el("h2"); vh2.append("変動費"); vh.append(vh2);
+  const parts = CATS.map((c) => ({ ...c, v: M.c[c.key].v || 0 }));
+  vb.append(vh, el("div", "big num", yen(M.varKnown)), band(parts, M.varKnown), legend(CATS));
+  const va = el("a", "btn go", "変動費を見る"); va.href = "#cost-var"; vb.append(va);
+  bx.append(fb, vb);
+}
+
+function renderFixed(M, months) {
+  const f = M.c.fixed.f, P = months[months.length - 2], k = $("cost-k-fixed"); k.textContent = "";
+  const varOK = CATS.every((c) => ["ok", "est"].includes(M.c[c.key].s)), varRate = varOK && M.revenue ? M.varKnown / M.revenue : null;
+  const be = M.fixed != null && varRate != null && varRate < 1 ? M.fixed / (1 - varRate) : null;
+  const dlt = M.fixed != null && P.fixed != null ? M.fixed - P.fixed : null;
+  k.append(
+    kpi("固定費（月額）", M.fixed == null ? "—" : yen(M.fixed), M.fixed == null ? STATE_TEXT[f.s] : `1日あたり ${yen(M.fixed / daysIn(M.m))}`, M.fixed == null),
+    kpi("売上に対する割合", M.fixed != null && M.revenue ? pc(M.fixed / M.revenue) : "—", M.revenue ? `売上合計 ${yen(M.revenue)}` : "売上合計がまだありません", !(M.fixed != null && M.revenue)),
+    kpi("前月との差", dlt == null ? "—" : (dlt > 0 ? "+" : dlt < 0 ? "−" : "±") + yen(Math.abs(dlt)), P.fixed != null ? `前月 ${yen(P.fixed)}` : "前月は未設定", dlt == null),
+    kpi("損益分岐売上", be == null ? "—" : yen(be), be == null ? (M.fixed == null ? "固定費が未設定" : "変動費の記録待ち") : `売上合計は損益分岐の ${pc(M.revenue / be)}（${M.revenue >= be ? "+" : "−"}${yen(Math.abs(M.revenue - be))}）`, be == null));
+  // 区分別
+  const cb = $("cost-fx-cats"); cb.textContent = "";
+  if (!f.items.length) cb.append(el("p", "empty", f.s === "wait" ? "読み込み中です。" : f.s === "error" ? "固定費を読み込めませんでした。" : "この月の固定費の項目はありません（未設定）。"));
+  else {
+    const rows = el("div", "catrows"), sums = FX_CATS.map((c) => ({ ...c, v: fxCatSum(f, c.name) })).filter((c) => c.v), mx = Math.max(...sums.map((c) => c.v));
+    sums.forEach((c) => { const r = el("div", "catrow"), t = el("div"), bar = el("div", "t"); bar.style.width = `${Math.max(1, c.v / mx * 100)}%`; bar.style.background = c.color; t.append(bar);
+      const v = el("div", "v num"); v.append(yen(c.v), el("small", "", pc(c.v / M.fixed))); r.append(el("div", "", c.name), t, v); rows.append(r); });
+    const pay = fxCatSum(f, "返済・配当"), ex = el("div", "exdiv"); ex.append(el("span", "", "返済・配当を除いた固定費（会計上の費用の参考）"), el("b", "num", yen(M.fixed - pay)));
+    cb.append(rows, ex);
+  }
+  // 項目別
+  const box = $("cost-fx-items"); box.textContent = "";
+  if (!f.items.length) box.append(el("p", "empty", "—"));
+  else {
+    const hb = el("div", "hb"), mx = Math.max(...f.items.map((i) => i.monthly));
+    [...f.items].sort((a, b) => b.monthly - a.monthly).forEach((i) => {
+      const t = i.task, n = Math.max(Math.trunc(Number(t.months) || 1), 1);
+      const r = el("div", "hb-row"), nm = el("div", "n"), b = el("b", "", i.name); nm.append(b);
+      if (i.kind === "実績") b.append(el("span", "mark", "実績"));
+      if (n > 1) b.append(el("span", "mark", `${n}か月で按分`));
+      nm.append(el("small", "", `${i.category}・${mLabel(t.start)}〜${t.end ? mLabel(t.end) : ""}${n > 1 ? `・1回 ${yen(t.amount)}` : ""}`));
+      const tw = el("div"), bar = el("div", "t"); bar.style.width = `${Math.max(1, i.monthly / mx * 100)}%`; bar.style.background = fxColor(i.category); tw.append(bar);
+      const v = el("div", "v num"); v.append(yen(i.monthly), el("small", "", pc(i.monthly / M.fixed)));
+      r.append(nm, tw, v); r.title = `${i.name} ${yen(i.monthly)}`; hb.append(r);
+    });
+    box.append(hb);
+  }
+
+  // 今後3か月の変わり目
+  const nx = $("cost-fx-next"); nx.textContent = "";
+  if (st.L.fixedState !== "ok") nx.append(el("p", "empty", STATE_TEXT[st.L.fixedState] || ""));
+  else {
+    const list = el("ul", "changes"), at = (m) => Object.fromEntries(BN.fixed.month(st.L.fixedTasks, m).map((i) => [i.name, i])); let before = at(M.m);
+    for (let j = 1; j <= 3; j++) {
+      const m = addM(M.m, j), now = at(m);
+      new Set([...Object.keys(before), ...Object.keys(now)]).forEach((n) => {
+        const a = before[n] && before[n].monthly, b = now[n] && now[n].monthly;
+        if (a === b) return;
+        if (before[n] && now[n] && before[n].task === now[n].task) return;   // 同じタスクの按分の端数は変わり目ではない
+        const li = el("li"); li.append(el("span", "when", mShort(m)));
+        li.append(el("span", "", a == null ? `${n}（始まる）` : b == null ? `${n}（終わる）` : n));
+        li.append(el("span", "amt num", a == null ? yen(b) : b == null ? `−${yen(a)}` : `${yen(a)} → ${yen(b)}`));
+        list.append(li);
+      });
+      before = now;
+    }
+    nx.append(list.children.length ? list : el("p", "empty", "今後3か月で金額が変わる項目はありません（年払いの按分も月額は同じです）。"));
+  }
+  $("cost-fx-asana").href = `https://app.asana.com/0/${BN.IDS.fixed[st.env]}/list`;
+}
+
+function renderVar(M, months) {
+  const k = $("cost-k-var"), lab = M.c.labor, pur = M.c.purchase; k.textContent = "";
+  k.append(
+    kpi("変動費（記録済みの分）", yen(M.varKnown), M.varKnown == null ? "　" : ratioText(M.varKnown, M), M.varKnown == null),
+    kpi("人件費率", lab.v != null && M.revenue ? pc(lab.v / M.revenue) : "—", lab.v != null ? `人件費 ${yen(lab.v)}${lab.s === "est" ? "（見込み）" : lab.s === "partial" ? "（一部のみ）" : ""}` : `人件費：${STATE_TEXT[lab.s]}`, !(lab.v != null && M.revenue)),
+    kpi("原価率", pur.v != null && M.sales ? pc(pur.v / M.sales) : "—", pur.v != null ? "仕入 ÷ 通常営業の売上" + (pur.s === "partial" ? "（仕入は一部のみ）" : "") : `仕入：${STATE_TEXT[pur.s]}`, pur.v == null),
+    kpi("決済手数料", yen(M.c.fee.v), M.sales ? `通常営業の売上の ${pc((M.c.fee.v || 0) / M.sales)}` : ""));
+  const box = $("cost-cats"); box.textContent = "";
+  CATS.forEach((c) => {
+    const x = M.c[c.key], card = el("section", "card lg lg--text box cat"), h = el("div", "box-head"), h2 = el("h2"), d = el("i", "dot"); d.style.background = c.color; h2.append(d, c.name);
+    h.append(h2); if (x.s !== "ok") h.append(chip(x.s, STATE_TEXT[x.s] || x.s));   // 記録済みなら印は出さない
+    card.append(h, el("div", "big num", x.v == null ? "—" : yen(x.v)), el("div", "sub", x.v != null ? ratioText(x.v, M) + (x.kinds && Object.keys(x.kinds).length ? "・" + Object.entries(x.kinds).sort((p, q) => q[1] - p[1]).map(([kk, vv]) => `${kk} ${yen(vv)}`).join("・") : "") : STATE_TEXT[x.s]));
+    const last = c.key === "purchase" ? st.L.purchaseLast : c.key === "supplies" ? st.L.suppliesLast : null;   // いちばん新しい記録の日（古さが分かるように）
+    if (last) card.append(el("p", "note", `記録は ${md(last)} まで`));
+    const sp = el("div"); sp.innerHTML = spark(months, (X) => X.c[c.key].v, c.color); card.append(sp);
+    if (c.route) { const a = el("a", "btn tinted go", `${c.name}の詳細`); a.href = "#" + c.route; card.append(a); }
+
+    box.append(card);
+  });
+  const ch = $("cost-c-var"); ch.textContent = ""; ch.append(stackChart("var", months, CATS.map((c) => ({ ...c, get: (X) => X.c[c.key].v })), false));   // 売上合計は重ねない（費用の大きさに軸を合わせる）
+}
+
+/* ---------- 操作 ---------- */
+$("cost-prev").addEventListener("click", () => { st.month = addM(st.month, -1); POP.forget(); render(); });
+$("cost-next").addEventListener("click", () => { if (st.month < todayBiz().slice(0, 7)) { st.month = addM(st.month, 1); POP.forget(); render(); } });
+$("cost-env").addEventListener("change", (e) => BN.env.set(e.target.value));   // 保存と通知は BN。読み直しは portal:env で行う
+const pageBox = $("cost-env").closest(".page");   // 殻がこのページを入れた箱
+window.addEventListener("portal:env", () => {   // ほかのページで切り替えられても追従する
+  if (!pageBox || !pageBox.hidden) { load(); return; }
+  // 非表示の間は読まない（全ページが一斉に読むのを避ける）。前の環境の数字だけ消して、戻ったとき（portal:route）に読む
+  BN.gen("cost"); st.env = BN.env.get(); $("cost-env").value = st.env; resetData(); st.version = -1; render();
+});
+const setView = (k) => { if (VIEWS[k]) { st.view = k; render(); } };
+window.addEventListener("portal:route", (e) => {
+  const k = e.detail && e.detail.key; setView(k);
+  if (VIEWS[k] && st.version !== BN.version()) load();   // ほかのページの書き込み・環境の切り替えを反映する
+});
+setView(document.documentElement.dataset.route);
+
+(async function start() {
+  render();
+  load();
+})();
+</script>

@@ -15,6 +15,11 @@
   fixed-import --env test|prod [--dry-run]   経営ダッシュボードの固定費を、金額の変わり目ごとにまとめて写す（冪等）
   fixed-show --env test|prod [--until YYYY-MM] [--months N]   月ごとの固定費を計算して表示する（確認用）
 
+過去実績（出資者向けの月次損益計算書 xlsx → Asana「Bar null 過去実績」。手元で必要なときだけ実行）:
+  hist-setup --env test|prod [--dry-run]     過去実績のプロジェクト・セクション・欄を作る（非公開）
+  hist-import --env test|prod --dir FOLDER [--dry-run]   FOLDER の *.xlsx（YYYYMM_月次損益計算書.xlsx）を写す（冪等。合計が合わなければ止める）
+  hist-show --dir FOLDER                     資料を読んで、月×科目の表と合計の確かめを表示する（書き込まない）
+
 仕入（NOS → Asana「Bar null 仕入」。Playwright を使うので `uv run --group purchase barnull-sales ...`）:
   purchase-setup --env test|prod [--dry-run]   仕入のプロジェクト・セクション・欄を作る（非公開）
   purchase-login         ブラウザの画面を開き、本人が NOS にログインする（ログイン状態を PC に保存）
@@ -137,6 +142,59 @@ def cmd_fixed_show(args: argparse.Namespace) -> None:
             print(f"    {v['category']:<8} {n:<20} ¥{v['amount']:>10,}{'（実績）' if v['kind'] == '実績' else ''}")
 
 
+def cmd_hist_setup(args: argparse.Namespace) -> None:
+    from .asana import AsanaAPI
+    from .hist_asana import setup
+
+    s = settings()
+    setup(AsanaAPI(secret("ASANA_PAT")), workspace=s.asana_workspace, team_name=s.asana_team_name, env=args.env,
+          ids_path=config_path().parent / "asana_ids.json", dry_run=args.dry_run)
+
+
+def _hist_load(folder: str):
+    from pathlib import Path
+
+    from . import hist
+
+    stmts, problems = hist.load_dir(Path(folder))
+    if not stmts:
+        raise SystemExit(f"{folder} に xlsx がありません")
+    return stmts, problems
+
+
+def cmd_hist_show(args: argparse.Namespace) -> None:
+    """資料を読んで、月×科目の表と合計の確かめを表示する（書き込まない）。"""
+    from . import hist
+
+    stmts, problems = _hist_load(args.dir)
+    for st in stmts:
+        period = f"{st.period[0]}〜{st.period[1]}" if st.period else "期間不明"
+        print(f"{st.month}（{period}）{st.source}")
+        for r in st.rows:
+            store = hist.STORE_OF.get(r["code"], "")
+            print(f"    {r['kind']:<4} {r['item']:<28} {r['amount']:>16,}" + (f"  （{store}。Bar null には数えない）" if store else ""))
+    print("合計の確かめ:", "すべて合っています" if not problems else "")
+    for p in problems:
+        print("  合わない:", p)
+
+
+def cmd_hist_import(args: argparse.Namespace) -> None:
+    """資料（xlsx）を読み、Asana「Bar null 過去実績」に写す（冪等。何度実行しても同じ）。合計が合わない資料があれば写さない。"""
+    from . import hist
+    from .hist_asana import AsanaHistTracker
+
+    stmts, problems = _hist_load(args.dir)
+    if problems:
+        for p in problems:
+            print("合わない:", p)
+        raise SystemExit("合計が内訳と合わない資料があるため、写しません")
+    recs = [r for st in stmts for r in hist.records(st)]
+    print(f"資料 {len(stmts)}か月（{stmts[0].month}〜{stmts[-1].month}） → {len(recs)}タスク")
+    tracker = AsanaHistTracker(secret("ASANA_PAT"), settings().asana_ids, args.env)
+    st = hist.sync(tracker, recs, dry_run=args.dry_run)
+    print(f"作成 {st.created}・更新 {st.updated}・変化なし {st.unchanged}・対象外 {st.excluded}")
+
+
 def cmd_investor_report(args: argparse.Namespace) -> None:
     """出資者向けの月次損益計算書を手元で作る（Asana を読むだけ。ドライブ・Slack には出さない）。docs/investor_report.md。"""
     from datetime import date
@@ -170,60 +228,6 @@ def cmd_investor_report(args: argparse.Namespace) -> None:
         sys.exit(2)
 
 
-def cmd_purchase_login(args: argparse.Namespace) -> None:
-    from .purchase_nos import login_interactive
-    from .purchase_run import PROFILE
-
-    ok = login_interactive(PROFILE)
-    print("ログインを保存しました。" if ok else "ログインを確認できませんでした。もう一度実行してください。")
-    sys.exit(0 if ok else 1)
-
-
-def cmd_purchase_set_login(args: argparse.Namespace) -> None:
-    """NOS の ID・パスワードを、本人が入力ウィンドウで資格情報マネージャーに登録する（画面にもログにも出さない）。"""
-    import getpass
-
-    import keyring
-
-    s = settings()
-    import unicodedata
-
-    # 日本語入力がオンのままだと全角になるので、半角に直す（2026-11-15 全角で登録されてログインできなかった）
-    account = unicodedata.normalize("NFKC", input("NOS のアカウント（数字）: ")).strip()
-    password = unicodedata.normalize("NFKC", getpass.getpass("NOS のパスワード（表示されません。半角で）: ")).strip()
-    if not account or not password:
-        sys.exit("空のため登録しませんでした")
-    if not (account.isascii() and password.isascii()):
-        sys.exit("半角の英数字にできない文字があるため登録しませんでした。日本語入力をオフにして、もう一度入力してください")
-    keyring.set_password(s.keyring_service, "NOS_ACCOUNT", account)
-    keyring.set_password(s.keyring_service, "NOS_PASSWORD", password)
-    print(f"資格情報マネージャー（{s.keyring_service}）に NOS_ACCOUNT・NOS_PASSWORD を登録しました。")
-
-
-def cmd_purchase_fetch(args: argparse.Namespace) -> None:
-    import logging
-    from datetime import date
-    from pathlib import Path
-
-    from .purchase_run import run
-
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)   # リクエストの URL を1行ずつ出さない
-    s = settings()
-    env = args.env or s.purchase.asana_env
-    since = (date.fromisoformat(s.purchase.initial_since) if args.initial
-             else date.fromisoformat(args.since) if args.since else None)
-    today = date.fromisoformat(args.today) if args.today else date.today()
-    r = run(s, env=env, today=today, since=since, headless=not args.headed, dry_run=args.dry_run,
-            notify=not args.no_slack, from_file=Path(args.from_file) if args.from_file else None,
-            rename_drafts=args.rename_drafts)
-    print(r.text)
-    sys.exit(r.exit_code)
-
-
-def _firestore_with_gcloud():
-    """この PC の gcloud のログイン（ご本人のアカウント）で Firestore に接続する。"""
-    import os
 def cmd_investor_portal(args: argparse.Namespace) -> None:
     """出資者ポータル（docs/investor_portal.md）を手元で操作する。--write を付けたときだけバケットに書く。
     import: 過去のシート（xlsx）を取り込む／publish: ポータルのデータから1か月分を作る／token: URL の合言葉を作り直す／list: 一覧。"""
@@ -324,6 +328,60 @@ def ip_yen(v) -> str:
     return f"-¥{-n:,}" if n < 0 else f"¥{n:,}"
 
 
+def cmd_purchase_login(args: argparse.Namespace) -> None:
+    from .purchase_nos import login_interactive
+    from .purchase_run import PROFILE
+
+    ok = login_interactive(PROFILE)
+    print("ログインを保存しました。" if ok else "ログインを確認できませんでした。もう一度実行してください。")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_purchase_set_login(args: argparse.Namespace) -> None:
+    """NOS の ID・パスワードを、本人が入力ウィンドウで資格情報マネージャーに登録する（画面にもログにも出さない）。"""
+    import getpass
+
+    import keyring
+
+    s = settings()
+    import unicodedata
+
+    # 日本語入力がオンのままだと全角になるので、半角に直す（2026-11-15 全角で登録されてログインできなかった）
+    account = unicodedata.normalize("NFKC", input("NOS のアカウント（数字）: ")).strip()
+    password = unicodedata.normalize("NFKC", getpass.getpass("NOS のパスワード（表示されません。半角で）: ")).strip()
+    if not account or not password:
+        sys.exit("空のため登録しませんでした")
+    if not (account.isascii() and password.isascii()):
+        sys.exit("半角の英数字にできない文字があるため登録しませんでした。日本語入力をオフにして、もう一度入力してください")
+    keyring.set_password(s.keyring_service, "NOS_ACCOUNT", account)
+    keyring.set_password(s.keyring_service, "NOS_PASSWORD", password)
+    print(f"資格情報マネージャー（{s.keyring_service}）に NOS_ACCOUNT・NOS_PASSWORD を登録しました。")
+
+
+def cmd_purchase_fetch(args: argparse.Namespace) -> None:
+    import logging
+    from datetime import date
+    from pathlib import Path
+
+    from .purchase_run import run
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)   # リクエストの URL を1行ずつ出さない
+    s = settings()
+    env = args.env or s.purchase.asana_env
+    since = (date.fromisoformat(s.purchase.initial_since) if args.initial
+             else date.fromisoformat(args.since) if args.since else None)
+    today = date.fromisoformat(args.today) if args.today else date.today()
+    r = run(s, env=env, today=today, since=since, headless=not args.headed, dry_run=args.dry_run,
+            notify=not args.no_slack, from_file=Path(args.from_file) if args.from_file else None,
+            rename_drafts=args.rename_drafts)
+    print(r.text)
+    sys.exit(r.exit_code)
+
+
+def _firestore_with_gcloud():
+    """この PC の gcloud のログイン（ご本人のアカウント）で Firestore に接続する。"""
+    import os
     import subprocess
 
     from google.cloud import firestore
@@ -483,6 +541,18 @@ def main() -> None:
     fw.add_argument("--until", default=time.strftime("%Y-%m"), help="最後の月（YYYY-MM。既定は今月）")
     fw.add_argument("--months", type=int, default=6)
     fw.set_defaults(func=cmd_fixed_show)
+    hs = sub.add_parser("hist-setup")
+    hs.add_argument("--env", choices=["test", "prod"], required=True)
+    hs.add_argument("--dry-run", action="store_true")
+    hs.set_defaults(func=cmd_hist_setup)
+    hi = sub.add_parser("hist-import")
+    hi.add_argument("--env", choices=["test", "prod"], required=True)
+    hi.add_argument("--dir", required=True, help="YYYYMM_月次損益計算書.xlsx を置いたフォルダ")
+    hi.add_argument("--dry-run", action="store_true")
+    hi.set_defaults(func=cmd_hist_import)
+    hw = sub.add_parser("hist-show")
+    hw.add_argument("--dir", required=True)
+    hw.set_defaults(func=cmd_hist_show)
     ir = sub.add_parser("investor-report", help="出資者向けの月次損益計算書を手元で作る（読むだけ）")
     ir.add_argument("--month", required=True, help="対象月（YYYY-MM）")
     ir.add_argument("--env", choices=["test", "prod"], default="prod")
@@ -491,6 +561,15 @@ def main() -> None:
     ir.add_argument("--detail", action="store_true", help="突き合わせ用の内訳も出す")
     ir.add_argument("--final", action="store_true", help="そろっていなくても試作の印を付けない（本人が確かめた数字のとき）")
     ir.set_defaults(func=cmd_investor_report)
+    ipo = sub.add_parser("investor-portal", help="出資者ポータル（取り込み・出し直し・合言葉・一覧。--write で書く）")
+    ipo.add_argument("action", choices=["import", "publish", "token", "list"])
+    ipo.add_argument("--dir", help="import: 過去のシート（YYYYMM_月次損益計算書.xlsx）のあるフォルダ")
+    ipo.add_argument("--until", help="import: 取り込む最後の月（YYYY-MM。既定は start_month の前の月）")
+    ipo.add_argument("--month", help="publish: 対象月（YYYY-MM）／import: その月のシートだけを取り込む")
+    ipo.add_argument("--env", choices=["test", "prod"], default="prod")
+    ipo.add_argument("--write", action="store_true", help="バケットに書く（付けなければ表示だけ）")
+    ipo.add_argument("--force", action="store_true", help="すでにある月も書き換える（本人の指示のときだけ）")
+    ipo.set_defaults(func=cmd_investor_portal)
     sub.add_parser("purchase-login").set_defaults(func=cmd_purchase_login)
     sub.add_parser("purchase-set-login").set_defaults(func=cmd_purchase_set_login)
     pf = sub.add_parser("purchase-fetch")
@@ -513,12 +592,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-    ipo = sub.add_parser("investor-portal", help="出資者ポータル（取り込み・出し直し・合言葉・一覧。--write で書く）")
-    ipo.add_argument("action", choices=["import", "publish", "token", "list"])
-    ipo.add_argument("--dir", help="import: 過去のシート（YYYYMM_月次損益計算書.xlsx）のあるフォルダ")
-    ipo.add_argument("--until", help="import: 取り込む最後の月（YYYY-MM。既定は start_month の前の月）")
-    ipo.add_argument("--month", help="publish: 対象月（YYYY-MM）／import: その月のシートだけを取り込む")
-    ipo.add_argument("--env", choices=["test", "prod"], default="prod")
-    ipo.add_argument("--write", action="store_true", help="バケットに書く（付けなければ表示だけ）")
-    ipo.add_argument("--force", action="store_true", help="すでにある月も書き換える（本人の指示のときだけ）")
-    ipo.set_defaults(func=cmd_investor_portal)

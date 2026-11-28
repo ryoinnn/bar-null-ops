@@ -218,7 +218,7 @@ a.kv-link:hover,.kpi a.v:hover{text-decoration:underline}
 .chart svg{display:block;width:100%;height:auto;overflow:visible}
 .chart text{fill:var(--label-2);font-family:var(--font);font-size:11px}
 .chart .gl{stroke:var(--chart-grid);stroke-width:1}
-.chart .b{fill:var(--bar)} .chart .b.cur{fill:var(--bar-cur)}
+.chart .b{fill:var(--bar)} .chart .b.cur{fill:var(--bar-cur)} .chart .b.hist{fill:var(--bar-cur);opacity:.4}   /* 過去実績（月次の資料）の月 */
 .chart .vl{fill:var(--label);font-weight:700}
 .chart rect.b:hover{opacity:.82}
 .facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px 20px}

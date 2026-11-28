@@ -186,6 +186,17 @@ function delta(now, prev, text) {
   return [s, ` ${text}`];
 }
 function noticeBox(title, body, kind) { const d = el("div", "notice" + (kind ? " " + kind : "")); d.append(el("strong", "", title), body); return d; }
+/* 過去実績の月（common.js の BN.hist。契約 §3d）: 何の値かと粗さを知らせる。営業利益が内訳と合わない月は注意を出す */
+const histMark = (M) => M && M.hist && M.hist.s === "ok";
+function histNotice(M) {
+  const h = M.hist, src = h.source ? `「${h.source}」` : "月次の資料";
+  const d = noticeBox(BN.hist.MARK, `${mLabel(M.m)}は、出資者向けの月次損益計算書${src}の値です（${h.period || "期間不明"}）。月・科目単位の値なので、日ごとの数字や明細はありません。費目はシステムの分け方にそろえています（人件費(店長)は固定費、広告宣伝費は人件費）。`, h.mismatch || (h.blank && h.blank.length) ? "warn" : "");
+  if (h.other && h.other.length) d.append(el("br"), `別の店（${[...new Set(h.other.map((r) => r.store))].join("・")}）の行は除き、Bar null の分だけを出しています（資料の営業利益 ${yen(h.sheetOperating)} → Bar null の分 ${yen(h.operating)}）。`);
+  if (h.mismatch) d.append(el("br"), `資料の営業利益（Bar null の分 ${yen(h.operating)}）と、内訳から計算した利益（${yen(h.calc)}）が合いません。資料を確かめてください。`);
+  if (h.blank && h.blank.length) d.append(el("br"), `金額が空の行があります：${h.blank.join("・")}`);
+  const a = link("#history", "過去実績の表を見る"); d.append(el("br"), a);
+  return d;
+}
 const emptyMsg = (L) => L.error ? "伝票を読み込めませんでした。" : st.mcp === null ? "Asana につながっていません。" : "読み込み中です。";
 
 /* 今月は、まだ終わっていない今日を数えない（伝票は営業日の途中で入るため）。done ＝ 済んだ営業日の数 */
@@ -212,7 +223,7 @@ function render() {
   if (st.mcp === null) nb.append(noticeBox("Asana につながっていません", "claude.ai で Asana を接続すると、売上とコストが表示されます。", "err"));
   else {
     const errs = new Map();
-    [["伝票", L.error], ["固定費", L.fixedError], ["給与", L.payrollError], ["仕入", L.purchaseError], ["備品・消耗品", L.suppliesError]].forEach(([n, e]) => {
+    [["伝票", L.error], ["過去実績", L.histError], ["固定費", L.fixedError], ["給与", L.payrollError], ["仕入", L.purchaseError], ["備品・消耗品", L.suppliesError]].forEach(([n, e]) => {
       if (!e) return; const t = BN.errText(e); errs.set(t, [...(errs.get(t) || []), n]);
     });
     errs.forEach((names, t) => nb.append(noticeBox(`${names.join("・")}を読み込めませんでした`, t, "err")));
@@ -221,18 +232,20 @@ function render() {
   }
   const months = []; for (let i = 11; i >= 0; i--) months.push(BN.ledger.month(L, addM(st.month, -i)));
   const M = months[11], P = months[10];
+  if (M.hist && M.hist.s === "ok") nb.append(histNotice(M));
   const board = $("hm-board"); board.textContent = "";
   board.append(overview(M, P, months, isCur, today));
   if (st.cost) board.append(waterfall(M, P, isCur), breakEven(M, isCur, today));
   board.append(donut(M, P), weekday(today), health(M, today));
   $("hm-foot").textContent = st.cost
-    ? "定義（コスト管理と同じ）：売上合計＝通常営業の伝票金額（未収を含み、取消を除く）＋レンタルの店舗収益（月次確定値。売上管理の速報値とは違うことがあります）／変動費＝仕入（NIGITA）＋人件費（給与の合計。今月は見込み）＋備品・消耗品（カード BAR NULL）＋決済手数料（Square）／固定費＝Asana「Bar null 固定費」の月額（月の途中でも月額のまま。返済・配当を含む）／利益＝売上合計 − 変動費 − 固定費。費用かレンタルの記録がそろわない月は利益を出さず、記録済みの分だけの参考値を出します／金額は税込"
+    ? "定義（コスト管理と同じ）：売上合計＝通常営業の伝票金額（未収を含み、取消を除く）＋レンタルの店舗収益（月次確定値。売上管理の速報値とは違うことがあります）／変動費＝仕入（NIGITA）＋人件費（給与の合計。今月は見込み）＋備品・消耗品（カード BAR NULL）＋決済手数料（Square）／固定費＝Asana「Bar null 固定費」の月額（月の途中でも月額のまま。返済・配当を含む）／利益＝売上合計 − 変動費 − 固定費。費用かレンタルの記録がそろわない月は利益を出さず、記録済みの分だけの参考値を出します／過去実績の月（* 印）は、出資者向けの月次損益計算書の値（Bar null の行だけ。SPICE DRINK の行は除く。月・科目単位。人件費(店長)は固定費、広告宣伝費は人件費に入れる。決済手数料は資料の売上×2.5%）／金額は税込"
     : "売上合計＝通常営業の伝票金額（未収を含み、取消を除く）＋レンタルの店舗収益（月次確定値のある月だけ）。金額は税込";
 }
 
 /* 月のポップアップ（12か月のグラフ）。数値は各画面へのリンク */
 function monthPop(M) {
-  const rows = [["売上合計", yen(M.revenue), "#sales", { tot: true }], ["通常営業", yen(M.sales), "#sales", { color: REV }],
+  const rows = histMark(M) ? [["売上高（資料）", yen(M.revenue), "#history", { tot: true, color: REV }]]
+    : [["売上合計", yen(M.revenue), "#sales", { tot: true }], ["通常営業", yen(M.sales), "#sales", { color: REV }],
     ["レンタル", M.c.rent.s === "ok" ? yen(M.rent || 0) : stName("rent", M.c.rent.s), "#sales", { color: RENT, cls: M.c.rent.s === "ok" ? "" : "na" }]];
   if (st.cost) {
     rows.push("sep");
@@ -241,7 +254,7 @@ function monthPop(M) {
     if (M.profit != null) rows.push(["利益", yen(M.profit), "#cost", { tot: true, cls: M.profit >= 0 ? "pos" : "neg" }]);
     else rows.push([M.ref != null ? "利益（参考）" : "利益", M.ref != null ? yen(M.ref) : "—", null, { tot: true, cls: "na" }]);
   } else rows.push(["伝票の数", M.slipCount == null ? "—" : `${M.slipCount}件`, "#sales"]);
-  return popBody(mLabel(M.m) + curMark(M.m), rows);
+  return popBody(mLabel(M.m) + curMark(M.m), rows, histMark(M) ? BN.hist.MARK : (M.hist ? `過去実績：${stName("", M.hist.s)}` : undefined));
 }
 
 /* 1. 概要（左に大きな数字、右に12か月の推移） */
@@ -252,10 +265,11 @@ function overview(M, P, months, isCur, today) {
   let cmp = null;
   if (M.sales != null) {
     if (isCur) { if (done >= 1 && done <= daysIn(P.m)) cmp = delta(salesUpTo(M.m, done), salesUpTo(P.m, done), "前月同日比"); }
-    else cmp = delta(M.sales, P.sales, "前月比");
+    else if (histMark(M) === histMark(P)) cmp = delta(M.sales, P.sales, "前月比");   // 過去実績とシステムの記録は定義が違うので比べない
   }
   const rentTxt = M.c.rent.s === "ok" ? `レンタル ${yen(M.rent || 0)}` : "レンタル 未確定";
-  kvs.append(kv(isCur ? "今月の売上合計" : "売上合計", yen(M.revenue), M.revenue == null ? emptyMsg(st.L) : [...(cmp ? [...cmp, el("br")] : []), `通常営業 ${yen(M.sales)}・${rentTxt}`], "#sales"));
+  const revSub = histMark(M) ? BN.hist.MARK : `通常営業 ${yen(M.sales)}・${rentTxt}`;
+  kvs.append(kv(isCur ? "今月の売上合計" : "売上合計", yen(M.revenue), M.revenue == null ? (M.hist ? `過去実績：${stName("", M.hist.s)}` : emptyMsg(st.L)) : [...(cmp ? [...cmp, el("br")] : []), revSub], histMark(M) ? "#history" : "#sales"));
   if (!st.cost) {
     const days = st.L.daily ? Object.keys(st.L.daily).filter((d) => d.startsWith(M.m)).length : null;
     const mini = el("div", "kv-mini");
@@ -263,7 +277,7 @@ function overview(M, P, months, isCur, today) {
       kv("1日あたり", days ? yen(M.sales / days) : "—", "", "#sales"));
     kvs.append(mini);
   } else {
-    const pcmp = !isCur && M.complete && P.complete ? delta(M.known, P.known, "前月比") : null;   // 記録の欠けた月どうしは比べない
+    const pcmp = !isCur && M.complete && P.complete && histMark(M) === histMark(P) ? delta(M.known, P.known, "前月比") : null;   // 記録の欠けた月どうし・過去実績とシステムの記録は比べない
     kvs.append(kv("コスト合計", yen(M.known), M.known == null ? emptyMsg(st.L) : [...(pcmp ? [...pcmp, el("br")] : []), `変動費 ${yen(M.varKnown)}・固定費 ${M.fixed == null ? stName("fixed", M.c.fixed.s) : yen(M.fixed)}`], "#cost"));
     // 利益: 費用とレンタルがそろった月だけ断定する（§5）。そろわない月は灰色の参考値。欠けた記録だけを短く添える
     const pLabel = isCur ? "ここまでの損益" : "利益";
@@ -321,7 +335,7 @@ function trend(box, months) {
         const txt = p != null ? (p >= 0 ? "+" : "") + man(p) : r != null ? (r >= 0 ? "+" : "") + man(r) : "—";
         s += `<text class="pl${p == null ? (r != null ? " ref" : "") : p >= 0 ? " pos" : " neg"}" x="${cx}" y="${H - 6}" text-anchor="middle">${esc(txt)}</text>`;
       }
-      s += `<text x="${cx}" y="${H - (st.cost ? 24 : 8)}" text-anchor="middle"${on ? ' class="lab"' : ""}>${mShort(M.m)}</text></g>`;
+      s += `<text x="${cx}" y="${H - (st.cost ? 24 : 8)}" text-anchor="middle"${on ? ' class="lab"' : ""}>${mShort(M.m)}${histMark(M) ? "*" : ""}</text></g>`;
       g += s;
     });
     // 中に押せる月があるので role は group
@@ -341,11 +355,12 @@ function trend(box, months) {
   const lg = el("div", "legend"), sw = (c, t) => { const s = el("span"), d = el("i", "dot"); d.style.background = c; s.append(d, t); lg.append(s); };
   sw(REV, "売上（通常営業）"); sw(RENT, "売上（レンタル）");
   if (st.cost) CATS.forEach((c) => sw(c.color, c.name));
+  if (months.some(histMark)) lg.append(el("span", "", `* ＝ ${BN.hist.MARK}`));
   box.append(lg);
   const d = el("details", "tbl"), tw = el("div", "tablewrap"), t = el("table", "rtable");
   d.append(el("summary", "", "表で見る"));
   t.innerHTML = `<thead><tr><th>月</th><th class="n">売上合計</th><th class="n">通常営業</th><th class="n">レンタル</th>${st.cost ? CATS.map((c) => `<th class="n">${esc(c.name)}</th>`).join("") + '<th class="n">コスト合計</th><th class="n">利益</th>' : ""}</tr></thead><tbody>` +
-    months.slice().reverse().map((M) => `<tr><td>${esc(mLabel(M.m))}</td><td class="n num">${yen(M.revenue)}</td><td class="n num">${yen(M.sales)}</td><td class="n num">${M.c.rent.s === "ok" ? yen(M.rent || 0) : esc(stName("rent", M.c.rent.s))}</td>${st.cost ? CATS.map((c) => `<td class="n num">${M.c[c.key].v == null ? esc(stName(c.key, M.c[c.key].s)) : yen(M.c[c.key].v)}</td>`).join("") + `<td class="n num">${yen(M.known)}</td><td class="n num">${M.profit != null ? yen(M.profit) : M.ref != null ? "参考 " + yen(M.ref) : "—"}</td>` : ""}</tr>`).join("") + "</tbody>";
+    months.slice().reverse().map((M) => `<tr><td>${esc(mLabel(M.m))}${histMark(M) ? "（過去実績）" : ""}</td><td class="n num">${yen(M.revenue)}</td><td class="n num">${yen(M.sales)}</td><td class="n num">${M.c.rent.s === "ok" ? yen(M.rent || 0) : esc(stName("rent", M.c.rent.s))}</td>${st.cost ? CATS.map((c) => `<td class="n num">${M.c[c.key].v == null ? esc(stName(c.key, M.c[c.key].s)) : yen(M.c[c.key].v)}</td>`).join("") + `<td class="n num">${yen(M.known)}</td><td class="n num">${M.profit != null ? yen(M.profit) : M.ref != null ? "参考 " + yen(M.ref) : "—"}</td>` : ""}</tr>`).join("") + "</tbody>";
   tw.append(t); d.append(tw); box.append(d);
 }
 
@@ -388,12 +403,12 @@ function waterfall(M, P, isCur) {
   });
   const box = el("div"); box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(mLabel(M.m))}の損益の内訳">${g}</svg>`;
   // ポップアップ: 金額（その画面へのリンク）・売上合計に対する割合・前月との差（今月は途中なので差を出さず、前月の1か月分だけ）
-  const prevOf = (s) => s.key === "rev" ? P.revenue : s.key === "res" ? (P.complete ? P.revenue - P.known : null) : P.c[s.key] ? P.c[s.key].v : null;
+  const prevOf = (s) => histMark(M) !== histMark(P) ? null : s.key === "rev" ? P.revenue : s.key === "res" ? (P.complete ? P.revenue - P.known : null) : P.c[s.key] ? P.c[s.key].v : null;
   box.querySelectorAll("g.hit").forEach((n) => {
     const s = steps[+n.dataset.i];
     attachPop(n, "wf", s.key, () => {
       const pv = prevOf(s), rows = [[s.kind === "cost" ? "金額" : s.name, s.v == null ? stName(s.key, s.s) : yen(s.v), s.route, { tot: true, cls: s.kind === "result" && s.v != null ? (s.v >= 0 ? "pos" : "neg") : s.v == null ? "na" : "" }]];
-      if (s.kind === "total") rows.push(["通常営業", yen(M.sales), "#sales", { color: REV }], ["レンタル", M.c.rent.s === "ok" ? yen(M.rent || 0) : "未確定", "#sales", { color: RENT }]);
+      if (s.kind === "total" && !histMark(M)) rows.push(["通常営業", yen(M.sales), "#sales", { color: REV }], ["レンタル", M.c.rent.s === "ok" ? yen(M.rent || 0) : "未確定", "#sales", { color: RENT }]);
       if (s.kind !== "total" && s.v != null && M.revenue) rows.push(["売上合計に対する割合", pc(s.v / M.revenue)]);
       if (s.kind === "result") {
         rows.push(["売上合計", yen(M.revenue), "#sales"], ["コスト合計", yen(M.known), "#cost"]);
@@ -473,7 +488,7 @@ function donut(M, P) {
   const popOf = (p) => () => {
     const rows = [["金額", p.v == null ? stName(p.key, p.s) : yen(p.v), p.route, { tot: true, color: p.color }], ["構成比", pc(p.v / total)]];
     if (st.cost && M.revenue) rows.push(["売上合計に対する割合", pc(p.v / M.revenue)]);
-    if (p.pv != null && p.v != null) rows.push("sep", ...prevRows(p.v, p.pv, P.m, M.m === todayBiz().slice(0, 7), st.cost));
+    if (p.pv != null && p.v != null && histMark(M) === histMark(P)) rows.push("sep", ...prevRows(p.v, p.pv, P.m, M.m === todayBiz().slice(0, 7), st.cost));
     return popBody(`${mShort(M.m)}${curMark(M.m)}・${p.name}`, rows);
   };
   fig.querySelectorAll(".seg").forEach((n) => { const p = parts[+n.dataset.i]; attachPop(n, "dn", p.key, popOf(p)); });
@@ -541,6 +556,11 @@ function health(M, today) {
       const pur = M.c.purchase; row("仕入", "#cost-purchase", kindOf(pur.s), `${mShort(M.m)}：${stName("purchase", pur.s)}`, L.purchaseState === "ok" ? lastTxt("purchase") : "");
       const sup = M.c.supplies; row("備品・消耗品", "#cost-supplies", kindOf(sup.s), `${mShort(M.m)}：${stName("supplies", sup.s)}`, L.suppliesState === "ok" ? lastTxt("supplies") : "");
       const fx = M.c.fixed; row("固定費", "#cost-fixed", kindOf(fx.s), fx.s === "ok" ? `${mShort(M.m)}：${fx.f.items.length}項目・${yen(fx.v)}` : `${mShort(M.m)}：${stName("fixed", fx.s)}`);
+      if (L.histState !== "none") {   // 過去実績（月次の資料の写し。§3d）
+        const ms = L.hist ? Object.keys(L.hist).sort() : [];
+        row("過去実績", "#history", L.histState === "ok" ? (ms.length ? "ok" : "warn") : kindOf(L.histState), L.histState === "ok" ? (ms.length ? `${mLabel(ms[0])}〜${mLabel(ms[ms.length - 1])}（${ms.length}か月）` : "資料がありません") : stName("", L.histState),
+          `${mLabel(BN.hist.UNTIL)}までは資料の値で表示`);
+      }
     }
   }
   return widget({ full: true, title: "データの状態", body: [ul] });

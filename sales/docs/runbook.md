@@ -371,6 +371,22 @@ uv run barnull-sales report --env prod --date 2026-10-19                # 週報
 - 項目名・適用開始月・店舗の前後の空白は無視される。適用開始月が `YYYY-MM` の形でないタスクは数えられない（エラーにはならない）。
 - 実際の金額・取引先名は git に入れない（Asana にだけ置く）。
 
+## 過去実績（出資者向けの月次損益計算書 xlsx → Asana「Bar null 過去実績」。2026-11-28 追加）
+データの約束は [profit/contract.md](profit/contract.md) §3d。システムで記録を始める前の月を、ポータルで見られるようにする写し。定期実行は無い。
+本番 `1220968561157674`・テスト `1220968339301535`（管理者だけの非公開）。1タスク ＝ 1か月 × 資料の1行。いまの台帳（伝票・仕入・給与など）には書かない。
+
+| やること | 方法 |
+|---|---|
+| 資料を置く | Drive から xlsx（`YYYYMM_月次損益計算書.xlsx`）をダウンロードし、新しい空のフォルダに入れる（zip は展開する。ファイル名の頭の年月で月を決める） |
+| 中身を見る | `cd sales; uv run barnull-sales hist-show --dir <フォルダ>`（月×科目の値と、合計の行が内訳と合うかの確かめ。書き込まない） |
+| 写す | `uv run barnull-sales hist-import --env test --dir <フォルダ> --dry-run` → `--dry-run` を外す → 本番は `--env prod`。冪等（何度実行しても同じ）。合計が合わない資料・知らない科目があると写さずに止まる |
+| 資料を直した | 直した xlsx だけを置いて、もう一度 `hist-import`。その月の行は上書きされ、資料から消えた行は「対象外」になる（ほかの月・手で足したタスクには触らない） |
+| 知らない科目が出た | `src/barnull_sales/hist.py` の `ITEMS` に、科目名 → (行コード, 区分) を足す。ポータルでの当てはめ（費目）は `common.js` の `HIST_MAP`（無ければ区分で当てる） |
+| 境目を変える | `common.js` の `HIST_UNTIL`（いまは `2026-09`。この月まで資料の値、次の月からシステムの記録）を直し、契約 §3d も直す。版（`BN.VERSION`）を上げて公開 |
+
+- 値は Excel が保存した式の結果を読む。式の結果が入っていない xlsx（ほかのツールで作ったもの）は「金額が読めません」と止まるので、Excel で開いて保存し直す。
+- 実際の金額は git に入れない（Asana にだけ置く）。
+
 ## 出資者向けの月次資料（月次損益計算書。2026-11-23 追加）
 設計は [investor_report.md](investor_report.md)。毎日のジョブ（10:05）のステップ `investor_report` が、10日以降に前月分を PDF にして
 共有ドライブの専用フォルダ（`sales.toml` の `[investor_report] drive_folder_id`）に置き、`#null_investor-report`（非公開。`[investor_report] slack_channel_prod`）に

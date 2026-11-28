@@ -120,7 +120,7 @@
     <section class="card lg lg--text chart"><h2>変動費の推移</h2><div id="cost-c-var"></div></section>
   </section>
 
-  <details class="defs"><summary>数字の定義</summary><p class="foot" id="cost-foot">定義：固定費＝Asana「Bar null 固定費」の月額（年払い等は按分。月の途中でも月額のまま表示。返済・配当を含む）／変動費＝人件費（給与の合計。今月は見込み）＋仕入（NIGITA）＋備品・消耗品（カード BAR NULL。明細は1〜2日遅れ）＋決済手数料（Square）／売上合計＝通常営業の伝票金額（未収を含み、取消を除く）＋レンタルの店舗収益（月次確定値のある月だけ）／人件費は給与の記録のある月だけ（無い月は記録なし）／金額は税込</p></details>
+  <details class="defs"><summary>数字の定義</summary><p class="foot" id="cost-foot">定義：固定費＝Asana「Bar null 固定費」の月額（年払い等は按分。月の途中でも月額のまま表示。返済・配当を含む）／変動費＝人件費（給与の合計。今月は見込み）＋仕入（NIGITA）＋備品・消耗品（カード BAR NULL。明細は1〜2日遅れ）＋決済手数料（Square）／売上合計＝通常営業の伝票金額（未収を含み、取消を除く）＋レンタルの店舗収益（月次確定値のある月だけ）／人件費は給与の記録のある月だけ（無い月は記録なし）／過去実績の月（* 印）は、出資者向けの月次損益計算書の値（Bar null の行だけ。SPICE DRINK の行は除く。月・科目単位。人件費(店長)は固定費、広告宣伝費は人件費に入れる。決済手数料は資料の売上×2.5%）／金額は税込</p></details>
 </div>
 
 <script type="module">
@@ -149,6 +149,7 @@ const CATS = [   // 変動費の内訳（色は検証済みの順番。固定費
   { key: "fee", name: "決済手数料", color: "var(--c-fee)", route: null },
 ];
 const FIXED = { key: "fixed", name: "固定費", color: "var(--c-fixed)" };
+const HIST_SRC = { labor: "人件費(バイト)＋広告宣伝費", purchase: "売上原価", supplies: "備品・消耗品費", fee: "決済手数料（売上×2.5%）" };   // 過去実績の月の、資料での名前
 const FX_CATS = [{ name: "家賃・共益費", color: "var(--fx-rent)" }, { name: "光熱・設備", color: "var(--fx-util)" }, { name: "契約・サービス", color: "var(--fx-svc)" },
                  { name: "返済・配当", color: "var(--fx-pay)" }, { name: "その他", color: "var(--c-fixed)" }];
 const fxColor = (c) => (FX_CATS.find((x) => x.name === c) || FX_CATS[4]).color;
@@ -219,7 +220,7 @@ function stackChart(id, months, series, showRev) {
     const on = M.m === st.month;
     const rv = showRev && M.revenue ? `<line class="rv" x1="${x - 6}" x2="${x + bw + 6}" y1="${y(M.revenue)}" y2="${y(M.revenue)}"/>` : "";
     const lab = on && tot[i] ? `<text class="lab" x="${x + bw / 2}" y="${y(tot[i]) - 6}" text-anchor="middle">${man(tot[i])}</text>` : "";
-    g += `<g class="col${on ? " on" : ""}" data-i="${i}">${segs}${rv}${lab}<text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle"${on ? ' class="lab"' : ""}>${mShort(M.m)}</text>` +
+    g += `<g class="col${on ? " on" : ""}" data-i="${i}">${segs}${rv}${lab}<text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle"${on ? ' class="lab"' : ""}>${mShort(M.m)}${histMark(M) ? "*" : ""}</text>` +
          `<rect class="hit" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T}"/></g>`;
   });
   const wrap = el("div");
@@ -228,7 +229,7 @@ function stackChart(id, months, series, showRev) {
     const M = months[i], rows = series.map((s, k) => [s.name, vals[i][k] == null ? "—" : yen(vals[i][k]), null, { color: s.color }]);
     rows.push(["合計", none[i] ? "—" : yen(tot[i]), null, { tot: true }]);
     if (showRev) { rows.push("sep", ["売上合計", yen(M.revenue)]); if (M.revenue && !none[i]) rows.push(["売上に対する割合", pc(tot[i] / M.revenue)]); }
-    return POP.body(mLabel(M.m) + (M.m === todayBiz().slice(0, 7) ? BN.CUR_MARK : ""), rows);
+    return POP.body(mLabel(M.m) + (M.m === todayBiz().slice(0, 7) ? BN.CUR_MARK : ""), rows, histMark(M) ? BN.hist.MARK : undefined);
   };
   wrap.querySelectorAll(".col").forEach((c) => {
     const i = +c.dataset.i, m = months[i].m;
@@ -236,10 +237,11 @@ function stackChart(id, months, series, showRev) {
     POP.attach(c, `${id}:${m}`, () => body(i), () => { if (st.month !== m) { st.month = m; render(); } });
   });
   wrap.append(legend(series, showRev));
+  if (months.some(histMark)) wrap.append(el("p", "note", `* ＝ ${BN.hist.MARK}。月・科目単位の値です。`));
   // 表で見る
   const d = el("details", "tbl"), s = el("summary", "", "表で見る"), tw = el("div", "tablewrap"), t = el("table", "rtable");
   t.innerHTML = `<thead><tr><th>月</th>${series.map((x) => `<th class="n">${esc(x.name)}</th>`).join("")}<th class="n">合計</th>${showRev ? '<th class="n">売上合計</th>' : ""}</tr></thead><tbody>` +
-    months.map((M, i) => `<tr><td>${esc(mLabel(M.m))}</td>${series.map((x, k) => `<td class="n num">${vals[i][k] == null ? "—" : yen(vals[i][k])}</td>`).join("")}<td class="n num">${none[i] ? "—" : yen(tot[i])}</td>${showRev ? `<td class="n num">${yen(M.revenue)}</td>` : ""}</tr>`).join("") + "</tbody>";
+    months.map((M, i) => `<tr><td>${esc(mLabel(M.m))}${histMark(M) ? "（過去実績）" : ""}</td>${series.map((x, k) => `<td class="n num">${vals[i][k] == null ? "—" : yen(vals[i][k])}</td>`).join("")}<td class="n num">${none[i] ? "—" : yen(tot[i])}</td>${showRev ? `<td class="n num">${yen(M.revenue)}</td>` : ""}</tr>`).join("") + "</tbody>";
   tw.append(t); d.append(s, tw); wrap.append(d);
   return wrap;
 }
@@ -266,7 +268,7 @@ function render() {
   else {
     // 読めなかった種類。同じ文面は1つにまとめる
     const errs = new Map();
-    [["伝票", st.L.error], ["固定費", st.L.fixedError], ["給与", st.L.payrollError], ["仕入", st.L.purchaseError], ["備品・消耗品", st.L.suppliesError]].forEach(([name, e]) => {
+    [["伝票", st.L.error], ["過去実績", st.L.histError], ["固定費", st.L.fixedError], ["給与", st.L.payrollError], ["仕入", st.L.purchaseError], ["備品・消耗品", st.L.suppliesError]].forEach(([name, e]) => {
       if (!e) return; const t = BN.errText(e); errs.set(t, [...(errs.get(t) || []), name]);
     });
     errs.forEach((names, t) => nb.append(noticeBox(`${names.join("・")}を読み込めませんでした`, t)));
@@ -276,9 +278,21 @@ function render() {
   }
   const months = []; for (let i = 5; i >= 0; i--) months.push(monthOf(addM(st.month, -i)));
   const M = months[months.length - 1];
+  if (histMark(M)) nb.append(histNotice(M));
   if (view === "cost") renderAll(M, months); else if (view === "cost-fixed") renderFixed(M, months); else renderVar(M, months);
 }
-function noticeBox(title, body) { const d = el("div", "notice"); d.append(el("strong", "", title), body); return d; }
+function noticeBox(title, body, kind) { const d = el("div", "notice" + (kind ? " " + kind : "")); d.append(el("strong", "", title), body); return d; }
+/* 過去実績の月（common.js の BN.hist。契約 §3d）。月・科目単位の資料の値で、明細は無い */
+const histMark = (M) => !!(M && M.hist && M.hist.s === "ok");
+function histNotice(M) {
+  const h = M.hist, d = noticeBox(BN.hist.MARK, `${mLabel(M.m)}は、出資者向けの月次損益計算書${h.source ? `「${h.source}」` : ""}の値です（${h.period || "期間不明"}）。月・科目単位の値で、明細はありません。人件費＝人件費(バイト)＋広告宣伝費、固定費＝地代家賃・水道光熱費・人件費(店長)ほか（資料の販管費の残り）。資料の決済手数料は売上×2.5%の計算値です。`,
+    h.mismatch || (h.blank && h.blank.length) ? "warn" : "");
+  if (h.other && h.other.length) d.append(el("br"), `別の店（${[...new Set(h.other.map((r) => r.store))].join("・")}）の行は除き、Bar null の分だけを出しています（資料の営業利益 ${yen(h.sheetOperating)} → Bar null の分 ${yen(h.operating)}）。`);
+  if (h.mismatch) d.append(el("br"), `資料の営業利益（Bar null の分 ${yen(h.operating)}）と、内訳から計算した利益（${yen(h.calc)}）が合いません。`);
+  if (h.blank && h.blank.length) d.append(el("br"), `金額が空の行があります：${h.blank.join("・")}`);
+  const a = el("a", "", "過去実績の表を見る"); a.href = "#history"; d.append(el("br"), a);
+  return d;
+}
 const ratioText = (v, M) => M.revenue ? `売上合計の ${pc(v / M.revenue)}` : "売上合計がまだありません";
 
 function renderAll(M, months) {
@@ -303,17 +317,34 @@ function renderAll(M, months) {
   vb.append(vh, el("div", "big num", yen(M.varKnown)), band(parts, M.varKnown), legend(CATS));
   const va = el("a", "btn go", "変動費を見る"); va.href = "#cost-var"; vb.append(va);
   bx.append(fb, vb);
+  const cmp = BN.hist.compare(st.L, M.m);   // 重なる月（システムの記録がある月）は、資料の値と並べて比べる
+  if (cmp) bx.append(compareCard(M, cmp));
+}
+/* システムの値と、同じ月の過去実績（月次の資料）を並べる。差 ＝ システム − 資料 */
+function compareCard(M, H) {
+  const c = el("section", "card lg lg--text box"), h = el("div", "box-head"); h.append(el("h2", "", "月次の資料との比較"));
+  const rows = [["売上合計", M.revenue, H.revenue], ...CATS.map((x) => [x.name, M.c[x.key].v, H.c[x.key].v]), ["固定費", M.fixed, H.fixed], ["コスト合計", M.known, H.known],
+    ["利益", M.profit != null ? M.profit : M.ref, H.profit]];
+  const t = el("table", "rtable"), tw = el("div", "tablewrap");
+  t.innerHTML = `<thead><tr><th>項目</th><th class="n">システム</th><th class="n">資料</th><th class="n">差</th></tr></thead><tbody>` +
+    rows.map(([n, a, b]) => `<tr><td>${esc(n)}</td><td class="n num">${yen(a)}</td><td class="n num">${yen(b)}</td><td class="n num">${a == null || b == null ? "—" : (a - b > 0 ? "+" : a - b < 0 ? "−" : "±") + yen(Math.abs(a - b))}</td></tr>`).join("") + "</tbody>";
+  tw.append(t);
+  c.append(h, tw, el("p", "note", `${mLabel(M.m)}はシステムの記録で表示しています（${mLabel(BN.hist.UNTIL)}までは資料の値）。資料は月・科目単位で、人件費(店長)を固定費、広告宣伝費を人件費として並べています。システムの固定費には返済・配当が入り、資料には入っていません。`));
+  const a = el("a", "btn go", "過去実績の表を見る"); a.href = "#history"; c.append(a);
+  return c;
 }
 
 function renderFixed(M, months) {
   const f = M.c.fixed.f, P = months[months.length - 2], k = $("cost-k-fixed"); k.textContent = "";
   const varOK = CATS.every((c) => ["ok", "est"].includes(M.c[c.key].s)), varRate = varOK && M.revenue ? M.varKnown / M.revenue : null;
   const be = M.fixed != null && varRate != null && varRate < 1 ? M.fixed / (1 - varRate) : null;
-  const dlt = M.fixed != null && P.fixed != null ? M.fixed - P.fixed : null;
+  const pWait = !!(P.hist && P.hist.s !== "ok");   // 前月の過去実績を読み込み中・読めなかった
+  const same = histMark(M) === histMark(P) && !pWait;   // 過去実績とシステムの記録（返済・配当の有無が違う）は比べない
+  const dlt = same && M.fixed != null && P.fixed != null ? M.fixed - P.fixed : null;
   k.append(
     kpi("固定費（月額）", M.fixed == null ? "—" : yen(M.fixed), M.fixed == null ? STATE_TEXT[f.s] : `1日あたり ${yen(M.fixed / daysIn(M.m))}`, M.fixed == null),
     kpi("売上に対する割合", M.fixed != null && M.revenue ? pc(M.fixed / M.revenue) : "—", M.revenue ? `売上合計 ${yen(M.revenue)}` : "売上合計がまだありません", !(M.fixed != null && M.revenue)),
-    kpi("前月との差", dlt == null ? "—" : (dlt > 0 ? "+" : dlt < 0 ? "−" : "±") + yen(Math.abs(dlt)), P.fixed != null ? `前月 ${yen(P.fixed)}` : "前月は未設定", dlt == null),
+    kpi("前月との差", dlt == null ? "—" : (dlt > 0 ? "+" : dlt < 0 ? "−" : "±") + yen(Math.abs(dlt)), pWait ? `前月の過去実績：${STATE_TEXT[P.hist.s] || P.hist.s}` : !same ? (histMark(P) ? "前月は過去実績のため比べません" : "前月はシステムの記録のため比べません") : P.fixed != null ? `前月 ${yen(P.fixed)}` : "前月は未設定", dlt == null),
     kpi("損益分岐売上", be == null ? "—" : yen(be), be == null ? (M.fixed == null ? "固定費が未設定" : "変動費の記録待ち") : `売上合計は損益分岐の ${pc(M.revenue / be)}（${M.revenue >= be ? "+" : "−"}${yen(Math.abs(M.revenue - be))}）`, be == null));
   // 区分別
   const cb = $("cost-fx-cats"); cb.textContent = "";
@@ -333,9 +364,9 @@ function renderFixed(M, months) {
     [...f.items].sort((a, b) => b.monthly - a.monthly).forEach((i) => {
       const t = i.task, n = Math.max(Math.trunc(Number(t.months) || 1), 1);
       const r = el("div", "hb-row"), nm = el("div", "n"), b = el("b", "", i.name); nm.append(b);
-      if (i.kind === "実績") b.append(el("span", "mark", "実績"));
+      if (i.kind === "実績" || i.kind === "過去実績") b.append(el("span", "mark", i.kind));
       if (n > 1) b.append(el("span", "mark", `${n}か月で按分`));
-      nm.append(el("small", "", `${i.category}・${mLabel(t.start)}〜${t.end ? mLabel(t.end) : ""}${n > 1 ? `・1回 ${yen(t.amount)}` : ""}`));
+      nm.append(el("small", "", t.hist ? `${i.category}・資料の値` : `${i.category}・${mLabel(t.start)}〜${t.end ? mLabel(t.end) : ""}${n > 1 ? `・1回 ${yen(t.amount)}` : ""}`));
       const tw = el("div"), bar = el("div", "t"); bar.style.width = `${Math.max(1, i.monthly / mx * 100)}%`; bar.style.background = fxColor(i.category); tw.append(bar);
       const v = el("div", "v num"); v.append(yen(i.monthly), el("small", "", pc(i.monthly / M.fixed)));
       r.append(nm, tw, v); r.title = `${i.name} ${yen(i.monthly)}`; hb.append(r);
@@ -345,7 +376,8 @@ function renderFixed(M, months) {
 
   // 今後3か月の変わり目
   const nx = $("cost-fx-next"); nx.textContent = "";
-  if (st.L.fixedState !== "ok") nx.append(el("p", "empty", STATE_TEXT[st.L.fixedState] || ""));
+  if (histMark(M)) nx.append(el("p", "empty", "過去実績の月は、変わり目を出しません（資料は月ごとの値だけです）。"));
+  else if (st.L.fixedState !== "ok") nx.append(el("p", "empty", STATE_TEXT[st.L.fixedState] || ""));
   else {
     const list = el("ul", "changes"), at = (m) => Object.fromEntries(BN.fixed.month(st.L.fixedTasks, m).map((i) => [i.name, i])); let before = at(M.m);
     for (let j = 1; j <= 3; j++) {
@@ -379,7 +411,8 @@ function renderVar(M, months) {
     h.append(h2); if (x.s !== "ok") h.append(chip(x.s, STATE_TEXT[x.s] || x.s));   // 記録済みなら印は出さない
     card.append(h, el("div", "big num", x.v == null ? "—" : yen(x.v)), el("div", "sub", x.v != null ? ratioText(x.v, M) + (x.kinds && Object.keys(x.kinds).length ? "・" + Object.entries(x.kinds).sort((p, q) => q[1] - p[1]).map(([kk, vv]) => `${kk} ${yen(vv)}`).join("・") : "") : STATE_TEXT[x.s]));
     const last = c.key === "purchase" ? st.L.purchaseLast : c.key === "supplies" ? st.L.suppliesLast : null;   // いちばん新しい記録の日（古さが分かるように）
-    if (last) card.append(el("p", "note", `記録は ${md(last)} まで`));
+    if (histMark(M)) card.append(el("p", "note", `過去実績：資料の「${HIST_SRC[c.key]}」`));
+    else if (last) card.append(el("p", "note", `記録は ${md(last)} まで`));
     const sp = el("div"); sp.innerHTML = spark(months, (X) => X.c[c.key].v, c.color); card.append(sp);
     if (c.route) { const a = el("a", "btn tinted go", `${c.name}の詳細`); a.href = "#" + c.route; card.append(a); }
 

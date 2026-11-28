@@ -15,6 +15,7 @@
     purchase:   { prod: "1220540183336163", test: "1220538960472686" },   // 仕入（§3）
     supplies:   { prod: "1220539775332256", test: "1220539120594121" },   // 備品・消耗品（§3b）
     fixed:      { prod: "1220539995299165", test: "1220539920443902" },   // 固定費（§3c）
+    hist:       { prod: "1220968561157674", test: "1220968339301535" },   // 過去実績（§3d。月次の資料の写し）。空 ＝ まだ無い（過去実績を出さない）
   };
   const SERVER = "Asana";
   const OPT = "name,permalink_url,custom_fields.name,custom_fields.number_value,custom_fields.date_value,custom_fields.enum_value.name,custom_fields.text_value";
@@ -191,15 +192,68 @@
   }
   const FIXED_FIELDS = ["金額（税込）", "適用開始月", "固定費ステータス"];
 
+  /* ---------- 過去実績（contract.md §3d。出資者向けの月次損益計算書の写し。1タスク ＝ 1か月 × 資料の1行） ----------
+     HIST_UNTIL までの月は過去実績、次の月からはシステムの記録で表示する（月の途中で混ぜない。重なる月の過去実績は比べるために残す）。
+     費目はシステムの分け方にそろえる: 人件費(店長)＝役員報酬は固定費、広告宣伝費（プロモーターのバック）は人件費。
+     「SPICE DRINK by//nu」は別の店なので、店舗の入った行（other）は数えない（2026-11-28 本人回答。decisions.md）。
+     これで「売上 − 費用 ＝ 資料の営業利益 − SPICE の売上高 ＋ SPICE の売上原価」になる。知らない行コードは区分で当てる（売上高→売上、売上原価→仕入、販管費→固定費のその他） */
+  const HIST_UNTIL = "2026-09";
+  const HIST_FIELDS = ["過去実績ID", "対象月", "科目", "過去実績区分", "金額（資料）", "過去実績ステータス"];
+  const HIST_MAP = {
+    sales_null: ["rev"], cogs_null: ["purchase"],
+    labor_staff: ["labor"], ad: ["labor"], supplies: ["supplies"], fee: ["fee"],
+    rent: ["fixed", "家賃・共益費"], utility: ["fixed", "光熱・設備"], labor_owner: ["fixed", "その他"],
+    lease: ["fixed", "契約・サービス"], karaoke: ["fixed", "契約・サービス"], garbage: ["fixed", "契約・サービス"], comm: ["fixed", "契約・サービス"],
+  };
+  const HIST_OTHER_STORE = "SPICE DRINK by//nu";   // 資料に入っている別の店（営業利益から除く）。ほかの店舗の行は数えも突き合わせもしない
+  const HIST_BY_KIND = { "売上高": ["rev"], "売上原価": ["purchase"], "販管費": ["fixed", "その他"] };   // 合計・配当は計算に使わない（表示と確かめだけ）
+  function parseHist(t) {
+    const f = fieldsOf(t), id = txt(f["過去実績ID"]), m = id.match(/^H-\d{6}-(.+)$/);
+    return { id, code: m ? m[1] : "", month: txt(f["対象月"]), item: txt(f["科目"]) || String(t.name || "").trim(), kind: txt(f["過去実績区分"]),
+             amount: num(f["金額（資料）"]), period: txt(f["資料の期間"]), source: txt(f["出典"]), order: num(f["並び順"]),
+             status: txt(f["過去実績ステータス"]) || "有効", store: txt(f["店舗"]), url: t.permalink_url || "" };
+  }
+  /* 月ごとにまとめる。{ "YYYY-MM": { rows（Bar null。並び順）, other（ほかの店の行）, period, source } }。対象外・月の無いものは除く */
+  function histByMonth(rows) {
+    const out = {}, byOrder = (a, b) => (a.order == null ? 1e9 : a.order) - (b.order == null ? 1e9 : b.order);
+    rows.forEach((r) => {
+      if (r.status === "対象外" || !YM.test(r.month)) return;
+      const x = out[r.month] = out[r.month] || { month: r.month, rows: [], other: [], period: "", source: "" };
+      (r.store ? x.other : x.rows).push(r); if (!x.period && r.period) x.period = r.period; if (!x.source && r.source) x.source = r.source;
+    });
+    Object.values(out).forEach((x) => { x.rows.sort(byOrder); x.other.sort(byOrder); });
+    return out;
+  }
+  /* 1か月の過去実績を、ledger の費目に当てはめる。operating ＝ 資料の営業利益から、ほかの店（SPICE）の売上高を引き売上原価を足した値（Bar null の分）。
+     profit ＝ 内訳から計算した利益。金額が空の行が無い月で、2つが 0.01 円以上違えば mismatch */
+  function histSplit(h) {
+    const v = { rev: 0, labor: 0, purchase: 0, supplies: 0, fee: 0, fixed: 0 }, seen = {}, items = [], blank = [];
+    let operating = null;
+    h.rows.forEach((r) => {
+      if (r.code === "operating") { operating = r.amount; return; }
+      const to = HIST_MAP[r.code] || HIST_BY_KIND[r.kind]; if (!to) return;
+      if (r.amount == null) { blank.push({ item: r.item, key: to[0] }); return; }
+      v[to[0]] += r.amount; seen[to[0]] = true;
+      if (to[0] === "fixed") items.push({ name: r.item, monthly: r.amount, category: to[1], kind: "過去実績", task: { months: 1, start: h.month, end: h.month, amount: r.amount, hist: true } });
+    });
+    const known = v.labor + v.purchase + v.supplies + v.fee + v.fixed, profit = v.rev - known;
+    const spice = (h.other || []).filter((r) => r.store === HIST_OTHER_STORE && (r.kind === "売上高" || r.kind === "売上原価"));
+    spice.forEach((r) => { if (r.amount == null) blank.push({ item: r.item, key: "other" }); });
+    const other = spice.reduce((x, r) => x + (r.amount || 0) * (r.kind === "売上高" ? -1 : 1), 0);
+    if (operating != null) operating += other;
+    const mismatch = operating != null && !blank.length && Math.abs(profit - operating) >= 0.01;
+    return { v, seen, items, blank, known, profit, operating, mismatch, sheetOperating: operating == null ? null : operating - other };
+  }
+
   /* ---------- 月ごとの売上・コスト（contract.md §1b・§4・§5。コスト管理とホームのダッシュボードが同じものを使う） ----------
      const L = BN.ledger.create(env); await BN.ledger.load(mcp, L, { live, step, cost });
      cost: true なら費用（固定費・給与・仕入・備品消耗品）も読む（持ち主・Editor だけ）。false なら伝票だけ（閲覧だけの人）。
      BN.ledger.month(L, "YYYY-MM") → その月の売上・費目ごとの値と状態。読めなかった費目は値を null にする（0 円にしない） */
   const VAR_KEYS = ["labor", "purchase", "supplies", "fee"];
-  const COST_KINDS = ["fixed", "payroll", "purchase", "supplies"];
+  const COST_KINDS = ["fixed", "payroll", "purchase", "supplies", "hist"];
   const daysIn = (m) => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).getUTCDate();
   function ledgerCreate(env) {
-    const L = { env, slips: null, rentals: null, daily: null, lastSlip: null, error: null,
+    const L = { env, slips: null, rentals: null, daily: null, lastSlip: null, error: null, hist: null,
       payroll: null, purchase: null, supplies: null, fixedTasks: null, purchaseFirst: null, purchaseLast: null, suppliesFirst: null, suppliesLast: null };
     COST_KINDS.forEach((k) => { L[k + "State"] = "wait"; L[k + "Error"] = null; });
     return L;
@@ -226,6 +280,13 @@
     } catch (e) { if (!live()) return false; L.error = e; }
     step();
     if (!withCost) return true;
+    if (!IDS.hist[L.env]) L.histState = "none";   // 過去実績の台帳がまだ無い環境
+    else try {   // 過去実績（§3d）。伝票の次に読む（過去の月を早く出す）
+      const tasks = await read("hist", HIST_FIELDS);
+      if (!live()) return false;
+      L.hist = histByMonth(tasks.map(parseHist)); L.histState = "ok";
+    } catch (e) { if (!live()) return false; L.histState = "error"; L.histError = e; }
+    step();
     try {   // 固定費（§3c）
       const tasks = await read("fixed", FIXED_FIELDS);
       if (!live()) return false;
@@ -295,7 +356,33 @@
   /* 月 m の売上・コスト。c[費目] = { s: ok／est（見込み）／partial／none／wait／error／off, v: 金額 or null }。c.rent はレンタルの確定の状態。
      complete ＝ 変動費の全費目と固定費がそろった（見込みを含む）。settled ＝ さらにレンタルも確定。
      profit は settled の月だけ（§5。そろわない月は利益を断定しない）。ref ＝ 費用がそろい、レンタルだけ未確定の月の参考値 */
+  /* 月 m を過去実績で出すか。HIST_UNTIL までの月で、費用を読む人（off でない）。台帳が無い環境（none）と、読めたのにその月の資料が無い月はシステムの記録 */
+  function useHist(L, m) {
+    if (m > HIST_UNTIL || L.histState === "off" || L.histState === "none") return false;
+    return L.histState !== "ok" || !!(L.hist && L.hist[m] && L.hist[m].rows.length);   // Bar null の行が無い月（ほかの店の行だけ）は資料の月にしない
+  }
+  /* 過去実績の月。形は ledgerMonth と同じ。hist ＝ { s, period, source, rows, other（ほかの店の行）, operating（Bar null の営業利益）, sheetOperating（資料の値）, calc（内訳から計算した利益）, mismatch, blank }。
+     読み込み中・読めなかったときは、システムの数字（その月は記録が無いので 0 円になる）を出さずに、すべて wait／error にする */
+  function histMonth(L, m) {
+    const s = L.histState;
+    if (s !== "ok") {
+      const c = {}; [...VAR_KEYS, "rent"].forEach((k) => { c[k] = { s, v: null }; }); c.fixed = { s, v: null, f: { s, total: null, items: [] } };
+      return { m, c, hist: { s }, sales: null, slipCount: null, rent: undefined, revenue: null, varKnown: null, fixed: null, known: null,
+               complete: false, settled: false, est: false, profit: null, ref: null };
+    }
+    const h = L.hist[m], sp = histSplit(h), part = new Set(sp.blank.map((b) => b.key)), st = (k) => part.has(k) ? "partial" : "ok";
+    const c = {}; VAR_KEYS.forEach((k) => { c[k] = { s: st(k), v: sp.v[k] }; });   // 資料に行が無い費目は 0 円（その月はその費用が無かった）
+    const fx = sp.items.length > 0;
+    c.fixed = { s: fx ? st("fixed") : "none", v: fx ? sp.v.fixed : null, f: { s: fx ? "ok" : "none", total: fx ? sp.v.fixed : null, items: sp.items } };
+    c.rent = { s: "ok", v: 0 };   // 資料にレンタルの行は無い（売上高にまとめてある）
+    const revenue = sp.seen.rev && !part.has("rev") ? sp.v.rev : null, complete = !part.size && fx;
+    return { m, c, hist: { s: "ok", period: h.period, source: h.source, rows: h.rows, other: h.other || [], operating: sp.operating, sheetOperating: sp.sheetOperating,
+               calc: sp.profit, mismatch: sp.mismatch, blank: sp.blank.map((b) => b.item) },
+             sales: revenue, slipCount: null, rent: 0, revenue, varKnown: sp.v.labor + sp.v.purchase + sp.v.supplies + sp.v.fee, fixed: c.fixed.v, known: sp.known,
+             complete, settled: complete, est: false, profit: complete && revenue != null ? revenue - sp.known : null, ref: complete && revenue != null ? revenue - sp.known : null };
+  }
   function ledgerMonth(L, m, now) {
+    if (useHist(L, m)) return histMonth(L, m);
     const today = todayBiz(now);
     const sl = L.slips ? (L.slips[m] || { sales: 0, fee: 0, n: 0 }) : null, rent = L.rentals ? L.rentals[m] : undefined;
     const pay = L.payroll ? L.payroll[m] : null, pur = L.purchase ? L.purchase[m] : null, sup = L.supplies ? L.supplies[m] : null;
@@ -324,11 +411,14 @@
       ref: complete && revenue != null ? revenue - known : null };   // 費用はそろい、レンタルだけ未確定の月の参考値（費用が欠けた月は大きく出て誤解を招くので出さない）
   }
   const LEDGER_STATE = { ok: "記録済み", est: "見込み", partial: "一部のみ", none: "記録なし", wait: "読み込み中", error: "読めませんでした", off: "—" };
+  const HIST_MARK = "過去実績（月次の資料から）";   // 過去実績の月に付ける印（全ページ共通）
+  /* 重なる月（システムの記録がある月）の過去実績。比べるために残したもの。無ければ null */
+  const histCompare = (L, m) => (m > HIST_UNTIL && L.histState === "ok" && L.hist && L.hist[m] && L.hist[m].rows.length) ? histMonth({ histState: "ok", hist: L.hist }, m) : null;
 
   /* ポータルの版（X.Y.Z。2026-11-16 本人指定。契約 §1b）。公開のたびに上げる。
      X: 画面の構成・見た目を大きく変える、契約の互換が崩れる／Y: 画面・機能を足す／Z: 修正・文言・小さな見た目。
      version()（書き込みの回数）とは別のもの */
-  const PORTAL_VERSION = "3.1.0";
+  const PORTAL_VERSION = "3.2.0";
 
   /* ---------- 月ごとの推移に出す月（契約 §1b。2026-11-17 全ページでそろえた） ----------
      年を選んだとき: その年の1〜12月。月・週を選んだとき: その月までの n か月（既定 12）。
@@ -446,5 +536,7 @@
     trendMonths, addMonth, prevRows, popup, CUR_MARK,
     fixed: Object.freeze({ parse: parseFixed, month: fixedMonth, FIELDS: FIXED_FIELDS }),
     ledger: Object.freeze({ create: ledgerCreate, load: ledgerLoad, month: ledgerMonth, fixed: ledgerFixed, VAR: VAR_KEYS, STATE: LEDGER_STATE, daysIn }),
+    hist: Object.freeze({ UNTIL: HIST_UNTIL, FIELDS: HIST_FIELDS, MAP: HIST_MAP, MARK: HIST_MARK, parse: parseHist, byMonth: histByMonth, split: histSplit,
+                          compare: histCompare, use: useHist }),
   });
 })(typeof window !== "undefined" ? window : globalThis);

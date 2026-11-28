@@ -556,9 +556,12 @@ function renderCharts(p, today, cur) {
   if (p.kind === "year") {
     $("c1t").textContent = "月ごとの売上";
     const items = []; for (let m = p.start; m <= p.end; m = addMonths(m, 1)) {
-      const v = sum(m, monthEnd(m)); items.push({ label: `${Number(m.slice(5, 7))}月`, value: v.sales, cls: m <= today ? (inProgress(monthP(ym(m)), today) ? "cur" : "sel") : "", title: `${Number(m.slice(5, 7))}月 ${yen(v.sales)}・${v.count}組` });
+      const v = sum(m, monthEnd(m)), hv = histSales(ym(m));
+      items.push(hv ? histItem(ym(m), hv, `${Number(m.slice(5, 7))}月`)
+        : { label: `${Number(m.slice(5, 7))}月`, value: v.sales, cls: m <= today ? (inProgress(monthP(ym(m)), today) ? "cur" : "sel") : "", title: `${Number(m.slice(5, 7))}月 ${yen(v.sales)}・${v.count}組` });
     }
     bars($("c1"), items, { label: "月ごとの売上", h: 220 });
+    histNote($("c1"), items);
   } else {
     $("c1t").textContent = "日ごとの売上";
     const items = []; for (let d = p.start; d <= p.end; d = add(d, 1)) {
@@ -576,9 +579,11 @@ function renderCharts(p, today, cur) {
     bars($("c2"), items, { label: "週ごとの推移", h: 200 });
   } else if (p.kind === "month") {
     $("c2t").textContent = "月ごとの推移";
-    const items = []; for (let i = 11; i >= 0; i--) { const m = addMonths(p.start, -i), v = sum(m, min(monthEnd(m), today));
-      items.push({ label: `${Number(m.slice(5, 7))}月`, value: v.sales, cls: i === 0 ? "sel" : "", title: `${m.slice(0, 7)} ${yen(v.sales)}・${v.count}組` }); }
+    const items = []; for (let i = 11; i >= 0; i--) { const m = addMonths(p.start, -i), v = sum(m, min(monthEnd(m), today)), hv = histSales(ym(m));
+      items.push(hv ? histItem(ym(m), hv, `${Number(m.slice(5, 7))}月`)
+        : { label: `${Number(m.slice(5, 7))}月`, value: v.sales, cls: i === 0 ? "sel" : "", title: `${m.slice(0, 7)} ${yen(v.sales)}・${v.count}組` }); }
     bars($("c2"), items, { label: "月ごとの推移", h: 200 });
+    histNote($("c2"), items);
   } else {
     $("c2t").textContent = "年ごとの推移";
     const items = []; const fy = Number(dataStart(today).slice(0, 4));
@@ -728,10 +733,39 @@ async function loadLabor(mcp, env, refresh) {               // 人件費: 勤怠
   const [att, pay] = await Promise.all([readParsed(mcp, "attendance", env, refresh, parseAttendance), readParsed(mcp, "payroll", env, refresh, parsePayroll)]);
   return { att, pay };
 }
+/* 過去実績の月の売上高（資料の Bar null の売上高。SPICE DRINK の行は除く）。
+   null ＝ 伝票の値を出す（費用を見ない人・境目より後の月・台帳の無い環境・資料の無い月）。
+   { s: "wait" | "error" } ＝ 境目までの月で、過去実績をまだ読めていない（伝票の 0 円を出さない。契約 §3d）／{ s: "ok", v } ＝ 資料の値 */
+function histSales(m) {
+  if (!state.profitOK || m > BN.hist.UNTIL) return null;
+  const h = state.cost && state.cost.hist;
+  if (!h) return { s: "wait" };
+  if (h.error) return { s: "error" };
+  if (h.none || !h.by[m]) return null;
+  const sp = BN.hist.split(h.by[m]); return sp.seen.rev ? { s: "ok", v: sp.v.rev } : null;
+}
+/* 推移の棒（月）。過去実績の月は * を付けて薄く、読めていない月は 0 にして理由を添える */
+function histItem(m, hv, label) {
+  if (hv.s === "ok") return { label: `${label}*`, value: hv.v, cls: "hist", title: `${m} ${yen(hv.v)}（${BN.hist.MARK}）` };
+  return { label: `${label}*`, value: 0, cls: "hist", title: `${m} 過去実績：${hv.s === "error" ? "読めませんでした" : "読み込み中"}` };
+}
+function histNote(box, items) {
+  if (!items.some((i) => i.cls === "hist")) return;
+  const p = document.createElement("p"); p.className = "cap";
+  const err = state.cost && state.cost.hist && state.cost.hist.error;
+  p.textContent = `* ＝ ${BN.hist.MARK}（Bar null の売上高。月・科目単位の値で、組数・日ごとの数字はありません）` +
+    (err ? `。過去実績を読めませんでした：${err}` : !(state.cost && state.cost.hist) ? "。過去実績を読み込んでいます" : "");
+  box.append(p);
+}
 /* 費用の読み込み。live ＝ 呼んだ読み込み（loadData）がまだ最新か。古い読み込みの結果は state に入れない。
    読めなかった種類は error に画面用の文面を持たせる（0 円にしない） */
 async function loadCosts(mcp, env, live, refresh) {
-  const out = { env, labor: null, purchase: null, supplies: null, fixed: null };
+  const out = { env, labor: null, purchase: null, supplies: null, fixed: null, hist: null };
+  // 過去実績（月次の資料の写し。§3d）: 月ごとの推移で、境目（BN.hist.UNTIL）までの月に資料の売上高を出す
+  if (!BN.IDS.hist[env]) out.hist = { none: true };
+  else try { out.hist = { by: BN.hist.byMonth((await BN.readAll(mcp, BN.IDS.hist[env], { refresh, required: BN.hist.FIELDS })).map(BN.hist.parse)) }; }
+  catch (err) { out.hist = { error: BN.errText(err) }; }
+  if (!live()) return;
   try { out.labor = await loadLabor(mcp, env, refresh); } catch (err) { out.labor = { error: BN.errText(err), att: [], pay: [] }; }
   if (!live()) return;
   try { out.purchase = await loadCost(mcp, "purchase", env, refresh, parsePurchase); } catch (err) { out.purchase = { error: BN.errText(err), rows: [], first: null, last: null }; }
