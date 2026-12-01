@@ -543,3 +543,41 @@ test("反映待ち: 管理者にした人は見ない（給与の対象外で、
   const { BN } = load();
   assert.equal(BN.laborStale({ ...hikaruLedger, kind: "管理者" }, { status: "計算済み", rate: 10, kind: "スタッフ", wagePart: 50200 }, hikaruAtt(true)), false);
 });
+
+/* ---------- 段階制のバック率（2026-12-02 本人の表。sales.toml の [labor] back_tiers・back_tier_staff と同じ値） ---------- */
+test("段階制のバック率: 月の売上の合計で率を1つ決める。境目の金額は上の段", () => {
+  const { BN } = load();
+  const cases = [[0, 10], [296000, 10], [299999, 10], [300000, 15], [399999, 15], [400000, 20], [599999, 20], [600000, 23], [999999, 23], [1000000, 25], [3e6, 25]];
+  cases.forEach(([sales, rate]) => assert.equal(BN.back.rate(sales), rate, `${sales}円`));
+  assert.equal(BN.back.tiered("A1220968282938116"), true, "えりか");
+  assert.equal(BN.back.tiered("L7b3287038d"), false, "光は台帳の率");
+  assert.equal(BN.back.text(), "30万円未満 10%・30万円〜 15%・40万円〜 20%・60万円〜 23%・100万円〜 25%");
+});
+
+test("段階制のバック率: sales.toml と同じ表・同じ人", () => {
+  const { BN } = load();
+  const toml = readFileSync(fileURLToPath(new URL("../../sales.toml", import.meta.url)), "utf8");
+  const arr = (key) => JSON.parse(toml.match(new RegExp(String.raw`^${key}\s*=\s*(\[.*\])\s*(#.*)?$`, "m"))[1]);
+  assert.deepEqual(j(BN.back.TIERS), arr("back_tiers"));
+  assert.deepEqual(j(BN.back.STAFF), arr("back_tier_staff"));
+});
+
+test("反映待ち: 段階制の人は、給与の記録の売上で決まる率と比べる（台帳の率は空のまま）", () => {
+  const { BN } = load();
+  const erika = { sid: "A1220968282938116", kind: "プロモーター", wage: null, wageFrom: "", rate: null };
+  assert.equal(BN.laborStale(erika, { status: "計算済み", rate: 10, kind: "プロモーター", wagePart: 0, sales: 296000 }, []), false);
+  assert.equal(BN.laborStale(erika, { status: "計算済み", rate: 10, kind: "プロモーター", wagePart: 0, sales: 300000 }, []), true, "30万円になったのに 10% のまま");
+  assert.equal(BN.laborStale(erika, { status: "見込み", rate: null, kind: "プロモーター", wagePart: 0, sales: 0 }, []), true, "段階制にする前の記録（率が空）");
+});
+
+test("段階制のバック率: 人ごとの率・見出し・負の売上（スタッフ管理が使う）", () => {
+  const { BN } = load(), E = "A1220968282938116", K = "L7b3287038d";
+  assert.equal(BN.back.rateFor(E, 50, 300000), 15, "段階制の人は台帳の率を使わない");
+  assert.equal(BN.back.rateFor(K, 10, 5000000), 10, "ほかの人は台帳の率");
+  assert.equal(BN.back.rateFor(K, null, 0), null);
+  assert.equal(BN.back.rate(-5000), 10, "返金で月の合計が負でも最初の段");
+  assert.equal(BN.back.label(E, 15), "バック（段階制 15%）");
+  assert.equal(BN.back.label(E, undefined), "バック（段階制）", "月で率が違う期間");
+  assert.equal(BN.back.label(K, 10), "バック（10%）");
+  assert.equal(BN.back.label(K, null), "バック（—）");
+});

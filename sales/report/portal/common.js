@@ -417,10 +417,26 @@
       profit: settled && revenue != null ? revenue - known : null,
       ref: complete && revenue != null ? revenue - known : null };   // 費用はそろい、レンタルだけ未確定の月の参考値（費用が欠けた月は大きく出て誤解を招くので出さない）
   }
+  /* ---------- 段階制のバック率（sales.toml の [labor] back_tiers・back_tier_staff と同じ値。テストで確かめる。2026-12-02 本人の表） ----------
+     その月の本人の売上の合計で率を1つ決め、売上の全額に掛ける（超えた分だけ高い率にする方式ではない）。境目の金額は上の段。
+     段階制の人は、台帳の「バック率（%）」を使わない（worker の LaborConfig.back_rate_of と同じ） */
+  const BACK_TIERS = [[0, 10], [300000, 15], [400000, 20], [600000, 23], [1000000, 25]];   // [月の売上の下限（円）, 率（%）]
+  const BACK_TIER_STAFF = ["A1220968282938116"];   // 段階制を使う人のスタッフID（えりか）
+  const isTiered = (sid) => BACK_TIER_STAFF.includes(sid);
+  /* その月の売上の合計で決まる率。売上が負（返金など）でも最初の段（worker の tier_rate と同じ） */
+  function tierRate(sales) { let r = BACK_TIERS.length ? BACK_TIERS[0][1] : null; BACK_TIERS.forEach(([low, rate]) => { if (sales >= low) r = rate; }); return r; }
+  /* その人のその月の率（worker の LaborConfig.back_rate_of と同じ）。段階制の人は月の売上の合計から、ほかの人は台帳の率 */
+  const rateFor = (sid, ledgerRate, monthSales) => isTiered(sid) ? tierRate(monthSales || 0) : ledgerRate;
+  /* バックの見出し（「バック（10%）」「バック（段階制 10%）」。率が月で違う期間（rate が undefined）は「バック（段階制）」） */
+  const backLabel = (sid, rate) => `バック（${isTiered(sid) ? "段階制" + (rate != null ? " " + rate + "%" : "") : rate != null ? rate + "%" : "—"}）`;
+  /* 段階の表の文（「30万円未満 10%・30万円〜 15%・…」） */
+  const man_ = (v) => `${(v / 10000).toLocaleString("ja-JP")}万円`;
+  const tierText = () => BACK_TIERS.map(([low, r], i) => i + 1 < BACK_TIERS.length && low === 0 ? `${man_(BACK_TIERS[1][0])}未満 ${r}%` : `${man_(low)}〜 ${r}%`).join("・");
+
   /* ---------- 台帳の変更の「反映待ち」（スタッフ管理。2026-12-02 本人の指摘: 時給等を入れても反映されないように見えた） ----------
      ポータルで保存した台帳の値は Asana にすぐ入るが、worker が読んで勤怠の「時給の額」と給与を計算し直すのは30分ごと（staff_sync）。
      そのあいだは前の条件の数字のままなので、黙って出さずに「反映待ち」と知らせる。
-     p: 台帳の人 { kind, wage, wageFrom, rate }／doc: その月の給与の記録 { status, rate, kind, wagePart }（無ければ null）／
+     p: 台帳の人 { sid, kind, wage, wageFrom, rate }（段階制の人は rate の代わりに、記録の売上で決まる率と比べる）／doc: その月の給与の記録 { status, rate, kind, wagePart, sales }（無ければ null）／
      att: その人のその月の勤怠 [{ date, hours, wageAmt }]。確定した月は見ない（確定後は自動で計算し直さない）。
      時給の額は worker と同じく 稼働時間 × 時給 の切り捨て（attendance._fill_derived）。適用開始日より前の勤務は前の時給なので比べない */
   function laborStale(p, doc, att) {
@@ -429,7 +445,8 @@
     if (!wageP && list.some((r) => r.wageAmt != null)) return true;
     if (wageP && p.wage != null && list.some((r) => r.wageAmt == null || ((!p.wageFrom || r.date >= p.wageFrom) && r.wageAmt !== Math.trunc(r.hours * p.wage)))) return true;
     if (!doc) return false;
-    if ((p.rate == null ? null : p.rate) !== (doc.rate == null ? null : doc.rate)) return true;
+    const want = isTiered(p.sid) ? tierRate(doc.sales || 0) : p.rate;   // 段階制の人は、その月の売上で決まる率と比べる
+    if ((want == null ? null : want) !== (doc.rate == null ? null : doc.rate)) return true;
     if (p.kind && doc.kind && p.kind !== doc.kind) return true;
     return wageP && (doc.wagePart || 0) !== list.reduce((x, r) => x + (r.wageAmt || 0), 0);
   }
@@ -442,7 +459,7 @@
   /* ポータルの版（X.Y.Z。2026-11-16 本人指定。契約 §1b）。公開のたびに上げる。
      X: 画面の構成・見た目を大きく変える、契約の互換が崩れる／Y: 画面・機能を足す／Z: 修正・文言・小さな見た目。
      version()（書き込みの回数）とは別のもの */
-  const PORTAL_VERSION = "3.2.2";
+  const PORTAL_VERSION = "3.3.0";
 
   /* ---------- 月ごとの推移に出す月（契約 §1b。2026-11-17 全ページでそろえた） ----------
      年を選んだとき: その年の1〜12月。月・週を選んだとき: その月までの n か月（既定 12）。
@@ -556,6 +573,7 @@
     VERSION: PORTAL_VERSION,
     IDS, SERVER, OPT, env, todayBiz, dayDiff, fail, errText, writeDenied, canManage, gen,
     fieldsOf, txt, num, dateOf, readAll, writeTasks, coverage, laborStale,
+    back: Object.freeze({ TIERS: BACK_TIERS, STAFF: BACK_TIER_STAFF, tiered: isTiered, rate: tierRate, text: tierText, rateFor, label: backLabel }),
     version: () => version,
     trendMonths, addMonth, prevRows, popup, CUR_MARK,
     fixed: Object.freeze({ parse: parseFixed, month: fixedMonth, FIELDS: FIXED_FIELDS }),

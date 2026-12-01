@@ -93,8 +93,29 @@ def staff_sync(deps) -> int:
             if write_back:
                 # 台帳の「時給の適用開始日」を、実際に当てた日に合わせる（失敗しても次の回で書き直す）
                 deps.labor.upsert_staff(t["gid"], s.name, {"wage_from": write_back})
+    with errs.item(step="back_tiers"):
+        _tier_change(deps, index, payroll)
     errs.raise_if_any()
     return n
+
+
+def _tier_change(deps, index: StaffIndex, payroll) -> None:
+    """段階制のバック率の設定（sales.toml の back_tiers・back_tier_staff）が変わったら、関わる人（前と今の段階制の人）の
+    今月と前月の給与を計算し直す。設定はデプロイで変わり、台帳・伝票・勤怠の変化のようなきっかけが無いため（2026-12-02 レビュー）。
+    計算し直しに失敗したら覚えないので、次の回にやり直す。確定した月は on_change が知らせるだけ"""
+    cfg = deps.settings.labor
+    # Firestore は配列の中に配列を入れられないので、段は {low, rate} の形で覚える
+    now = {"tiers": [{"low": low, "rate": rate} for low, rate in cfg.back_tiers], "staff": sorted(cfg.back_tier_staff)}
+    seen = deps.store.get_doc("meta", "back_tiers")
+    if seen is not None and {k: seen.get(k) for k in now} == now:
+        return
+    today = datetime.now(deps.settings.tz).date()   # 給与の月は実際の日付で（勤怠サイクルの日付だと、1日 9:00 より前は前月になる）
+    months = sorted({today.isoformat()[:7], (today.replace(day=1) - timedelta(days=1)).isoformat()[:7]})
+    for sid in sorted(set(now["staff"]) | set((seen or {}).get("staff") or [])):
+        if index.get(sid):
+            for m in months:
+                payroll.on_change(deps, sid, m, "バック率の設定の変更")
+    deps.store.set_doc("meta", "back_tiers", now)
 
 
 def _apply_wage(s: Staff, wage, wage_from: str | None, today: date) -> str | None:

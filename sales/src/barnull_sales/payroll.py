@@ -1,6 +1,7 @@
 """給与（月末締め・翌月25日払い。docs/profit/labor_requirements.md §5）。
 
 給与 ＝ Σ(勤務時間 × その日の時給) ＋ 前月の本人の売上 × バック率 ＋ 調整額（円未満切り捨て。プロモーターは時給の分が 0）
+バック率は台帳の率。[labor] back_tier_staff の人は back_tiers の段階制（その月の売上の合計で率を1つ決めて全額に掛ける。2026-12-02）
 
 | いつ                         | 何をする                                   |
 |-----------------------------|-------------------------------------------|
@@ -90,7 +91,7 @@ def compute(deps, month: str, person: Staff, index: StaffIndex, slips=None) -> d
     slips = staff_mod.slips_between(deps.store, start, end) if slips is None else slips
     t = staff_mod.sales_by_owner(index, slips).get(person.staff_id, {})
     sales = t.get("sales", 0)
-    rate = person.back_rate
+    rate = deps.settings.labor.back_rate_of(person.staff_id, person.back_rate, sales)   # 段階制の人は月の売上で決まる率
     back = int(sales * rate / 100) if rate else 0
     missing = []
     if not person.kind:

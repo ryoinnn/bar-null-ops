@@ -273,30 +273,37 @@ function figures(p, period) {
   const d = state.data;
   const att = d.att.filter((r) => r.sid === p.sid && r.date >= period.start && r.date <= period.end).sort((a, b) => a.date.localeCompare(b.date));
   const slips = d.slips.filter((s) => s.sid === p.sid && s.date >= period.start && s.date <= period.end);
-  const calc = (a, s) => {
-    const sales = sum(s, (x) => x.amount), wagePart = p.kind === "プロモーター" ? 0 : sum(a, (r) => r.wageAmt);
-    const back = p.rate ? Math.floor(sales * p.rate / 100) : 0;
-    return { days: a.length, hours: sum(a, (r) => r.hours), sales, count: s.length, wagePart, back, adj: 0, cost: wagePart + back };
+  const calc = (a, s, m) => {
+    const sales = sum(s, (x) => x.amount), wagePart = p.kind === "プロモーター" ? 0 : sum(a, (r) => r.wageAmt), rate = rateOf(p, m);
+    const back = rate ? Math.floor(sales * rate / 100) : 0;
+    return { days: a.length, hours: sum(a, (r) => r.hours), sales, count: s.length, wagePart, back, adj: 0, cost: wagePart + back, rate };
   };
   let out;
-  if (period.kind === "week") out = { ...calc(att, slips), status: "勤怠と伝票から計算" };
+  if (period.kind === "week") out = { ...calc(att, slips, period.month), status: "勤怠と伝票から計算" };
   else {
-    out = { days: 0, hours: 0, sales: 0, count: 0, wagePart: 0, back: 0, adj: 0, cost: 0 }; const st = new Set();
+    out = { days: 0, hours: 0, sales: 0, count: 0, wagePart: 0, back: 0, adj: 0, cost: 0 }; const st = new Set(), rates = new Set();
     monthsIn(period).forEach((m) => {
       const doc = d.pay.find((r) => r.sid === p.sid && r.month === m);
       // 「給与」が空の記録は、時給の分だけを数えて印を付ける（contract.md §2-5。¥0 と見せない）
       if (doc && doc.pay == null) out.noPay = true;
-      const x = doc ? { ...doc, cost: doc.pay ?? doc.wagePart } : calc(att.filter((r) => ym(r.date) === m), slips.filter((s) => ym(s.date) === m));
+      const x = doc ? { ...doc, cost: doc.pay ?? doc.wagePart } : calc(att.filter((r) => ym(r.date) === m), slips.filter((s) => ym(s.date) === m), m);
       if (!doc && !x.days && !x.sales) return;
+      rates.add(x.rate ?? null);
       st.add(doc ? doc.status : "勤怠と伝票から計算");
       for (const k of ["days", "hours", "sales", "count", "wagePart", "back", "adj", "cost"]) out[k] += x[k] || 0;
       if (doc && period.kind === "month") Object.assign(out, { doc, reason: doc.reason, url: doc.url });
     });
     out.status = [...st].join("・") || "記録なし";
+    // 段階制の人は、数えた月の率が1つならその率、月で違えば undefined（見出しは「段階制」だけ）。ほかの人は今までどおり台帳の率
+    out.rate = !BN.back.tiered(p.sid) ? p.rate : rates.size === 1 ? [...rates][0] : rates.size ? undefined : rateOf(p, ym(period.start));
   }
   // 給与の記録がある月は、そのときのバック率（台帳の今の率ではない）。時給の額が空の勤務は ¥0 に見えるので印を付ける
-  return { ...out, att, slips, rate: out.doc ? out.doc.rate : p.rate, noWage: p.kind !== "プロモーター" && att.some((r) => r.wageAmt == null) };
+  return { ...out, att, slips, rate: out.doc ? out.doc.rate : out.rate, noWage: p.kind !== "プロモーター" && att.some((r) => r.wageAmt == null) };
 }
+/* その人のその月のバック率。段階制の人（BN.back）は、その月の本人の売上の合計で決まる率。ほかの人は台帳の率 */
+const monthSales = (p, m) => sum(state.data.slips.filter((s) => s.sid === p.sid && ym(s.date) === m), (s) => s.amount);
+const rateOf = (p, m) => BN.back.rateFor(p.sid, p.rate, BN.back.tiered(p.sid) ? monthSales(p, m) : 0);
+const backLabel = (p, rate) => BN.back.label(p.sid, rate);
 const active = (x) => x.days || x.sales || x.cost;
 /* 台帳の変更が、まだ給与に反映されていない月か（判定は common.js の BN.laborStale。2026-12-02 本人の指摘） */
 function stale(p, m) {
@@ -404,7 +411,7 @@ function renderOverview(view) {
   const kindOf = (r) => r.p.kind || "スタッフ";
   const staffRows = act.filter((r) => kindOf(r) === "スタッフ"), promRows = act.filter((r) => kindOf(r) === "プロモーター");
   const wages = people().filter((p) => p.kind === "スタッフ" && p.wage != null).map((p) => p.wage);
-  const rates = people().filter((p) => p.rate != null).map((p) => p.rate);
+  const rates = people().filter((p) => p.rate != null && !BN.back.tiered(p.sid)).map((p) => p.rate);   // 段階制の人の台帳の率は使わないので数えない
   const hsum = sum(staffRows, (r) => r.x.hours);
   // 集計に入っていない記録（この期間）を、黙って落とさずに知らせる
   const inPer = (s) => s >= per.start && s <= per.end;
@@ -440,7 +447,7 @@ function renderOverview(view) {
     defs("売上：本人の伝票の金額（プロモーターフラグがあればその人、無ければ伝票を送った人）。管理者は除く。",
       "コスト（給与）：時給の分 ＋ 売上 × バック率 ＋ 調整額。給与の記録がある月はその値、無い月と週は勤怠と伝票から計算する。期間が進行中なら、その日時点の見込み。",
       "コスト率：給与 ÷ 売上。",
-      "勤務時間・勤務日数の平均：スタッフ1人あたり。時給・バック率の平均：台帳に入っている人の平均。1時間あたりの売上：スタッフの売上 ÷ 勤務時間。"));
+      "勤務時間・勤務日数の平均：スタッフ1人あたり。時給・バック率の平均：台帳に入っている人の平均（バック率は段階制の人を除く）。1時間あたりの売上：スタッフの売上 ÷ 勤務時間。"));
 }
 function statusText(act) {
   const st = new Set(act.map((r) => r.x.status).flatMap((s) => s.split("・")));
@@ -535,7 +542,7 @@ function renderPerson(view) {
   view.append(card("給与の内訳", x.status + (x.reason ? `／調整の理由：${x.reason}` : ""),
     h("div", { class: "paycalc num" },
       h("span", {}, "時給の分", h("b", { text: yen(x.wagePart) })), h("span", { class: "op", text: "＋" }),
-      h("span", {}, `バック（${x.rate != null ? x.rate + "%" : "—"}）`, h("b", { text: yen(x.back) })),
+      h("span", {}, backLabel(p, x.rate), h("b", { text: yen(x.back) })),
       x.adj ? [h("span", { class: "op", text: x.adj < 0 ? "−" : "＋" }), h("span", {}, "調整", h("b", { text: yen(Math.abs(x.adj)) }))] : null,
       h("span", { class: "op", text: "＝" }), h("span", {}, "給与", h("b", { text: yen(x.cost) }))),
     x.url ? h("p", { class: "cap", style: "margin:10px 0 0" }, h("a", { href: x.url, target: "_blank", rel: "noopener", text: "Asana の給与タスクを開く" })) : null));
@@ -575,7 +582,7 @@ function trendCard(p, x) {
     sc.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="group" aria-label="月ごとの売上と給与">${g}</svg>`;
     sc.querySelectorAll("g.mcol").forEach((n) => {
       const r = rows.find((z) => z.m === n.dataset.m);
-      POP.attach(n, `${p.sid}:${r.m}`, () => monthPop(r), () => select(monthP(r.m)));
+      POP.attach(n, `${p.sid}:${r.m}`, () => monthPop(r, p), () => select(monthP(r.m)));
     });
   };
   draw(SLOT);
@@ -588,10 +595,10 @@ function trendCard(p, x) {
   const dot = (c, t) => h("span", {}, h("i", { class: "dot", style: `background:${c}` }), t);
   return card("月ごとの推移", null, box, h("div", { class: "legend" }, dot(C_SALES, "売上"), dot(C_COST, "給与")), dailyDetails(x));
 }
-function monthPop(r) {
+function monthPop(r, p) {
   const x = r.x, mp = monthP(r.m);
   const rows = [["売上", yen(x.sales), null, { color: C_SALES }], ["給与", yen(x.cost), null, { color: C_COST, tot: true }],
-    ["時給の分", yen(x.wagePart)], [`バック（${x.rate != null ? x.rate + "%" : "—"}）`, yen(x.back)]];
+    ["時給の分", yen(x.wagePart)], [backLabel(p, x.rate), yen(x.back)]];
   if (x.adj) rows.push(["調整額", (x.adj < 0 ? "−" : "+") + yen(Math.abs(x.adj))]);
   rows.push("sep", ["勤務", x.days ? `${x.days}日・${hrs(x.hours)}` : "—"], ["顧客組数", x.count ? `${x.count}組` : "—"],
     ["売上 ÷ 給与", times(x.cost ? x.sales / x.cost : null)],
@@ -626,7 +633,9 @@ function conditionsCard(p) {
     wageFrom: h("input", { type: "date", value: p.wageFrom || "", "aria-label": "時給の適用開始日" }),
     rate: h("input", { type: "number", min: 0, max: 100, step: 0.5, inputmode: "decimal", value: p.rate ?? "", "aria-label": "バック率" }),
   };
+  const tiered = BN.back.tiered(p.sid), cur = ym(min(state.sel.end, today()));
   if (!canEdit) Object.values(f).forEach((e) => e.setAttribute("disabled", ""));
+  if (tiered) f.rate.setAttribute("disabled", "");   // 段階制の人は台帳の率を使わない（変えても給与に効かないので入れさせない）
   // 保存の結果は、読み直しの再描画のあとにここへ出す（1回だけ）
   const msg = h("span", { class: "msg", text: state.flash && state.flash.sid === p.sid ? state.flash.text : "" });
   state.flash = null;
@@ -637,7 +646,11 @@ function conditionsCard(p) {
       h("label", {}, "本名", f.real), h("label", {}, "LINE名", f.line), h("label", {}, "区分", f.kind), h("label", {}, "入社日", f.joined),
       h("label", {}, "時給（円）", f.wage),
       h("label", {}, "時給の適用開始日", f.wageFrom),
-      h("label", {}, "バック率（%）", f.rate)),
+      h("label", {}, "バック率（%）", f.rate, tiered ? h("span", { class: "hint", text: "段階制（台帳の率は使いません）" }) : null)),
+    tiered ? h("p", { class: "cap", style: "margin:12px 0 0" },
+      `バック率は段階制です（その月の本人の売上の合計で決まり、売上の全額に掛けます）：${BN.back.text()}。`,
+      `${label(monthP(cur))}は売上 ${yen(monthSales(p, cur))} → ${rateOf(p, cur) ?? "—"}%` +
+      (inProgress(monthP(cur)) ? "（途中。月末の売上で決まります）" : "") + "。") : null,
     h("div", { class: "actions" }, save,
       p.url ? h("a", { class: "btn plain", href: p.url, target: "_blank", rel: "noopener", text: "Asana で編集" }) : null, msg,
       !p.gid ? h("span", { class: "msg", text: "台帳にまだありません。" }) : null,

@@ -96,6 +96,40 @@ class LaborConfig:
     reject_emoji: tuple[str, ...] = ("x", "negative_squared_cross_mark")
     approval_remind_time: str = "10:00"  # 承認待ちの勤怠は、依頼の翌日から毎日この時刻以降の最初の回に、依頼のスレッドでリマインド
     approval_line_notice: bool = True    # 承認したら LINE で知らせる（プッシュ送信。月の無料枠を使う。足りなくなったら false）
+    # 段階制のバック率（2026-12-02 本人の表）。[[月の売上の下限（円）, 率（%）], …]（下限の小さい順。最初は 0）。
+    # その月の本人の売上の合計で率を1つ決め、売上の全額に掛ける（超えた分だけ高い率にする方式ではない）。境目の金額は上の段
+    back_tiers: tuple = ()
+    back_tier_staff: tuple[str, ...] = ()   # 段階制を使う人のスタッフID（それ以外の人は台帳の「バック率（%）」）
+
+    def __post_init__(self) -> None:
+        if isinstance(self.back_tier_staff, str) or isinstance(self.back_tiers, str):
+            raise ValueError("[labor] back_tiers・back_tier_staff は配列で書いてください（例: back_tier_staff = [\"A123\"]）")
+        tiers = tuple(tuple(t) for t in self.back_tiers)
+        object.__setattr__(self, "back_tiers", tiers)   # toml の入れ子のリストもタプルにする（frozen のまま比べ・ハッシュできるように）
+        object.__setattr__(self, "back_tier_staff", tuple(self.back_tier_staff))
+        num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)   # noqa: E731
+        if any(len(t) != 2 or not all(num(x) for x in t) for t in tiers):
+            raise ValueError("[labor] back_tiers の各段は [下限（円）, 率（%）] の数の2つ組にしてください")
+        if tiers and (tiers[0][0] != 0
+                      or any(a[0] >= b[0] for a, b in zip(tiers, tiers[1:], strict=False))
+                      or any(not (0 <= t[1] <= 100) or t[0] < 0 for t in tiers)):
+            raise ValueError("[labor] back_tiers は [[0, 率], [下限, 率], …]（下限は 0 から小さい順、率は 0〜100）")
+        if self.back_tier_staff and not tiers:
+            raise ValueError("[labor] back_tier_staff があるのに back_tiers がありません")
+
+    def tier_rate(self, sales: float) -> float | None:
+        """段階制のその月の率（%）。表が無ければ None。売上が負（返金など）でも最初の段。"""
+        rate = self.back_tiers[0][1] if self.back_tiers else None
+        for low, r in self.back_tiers:
+            if sales >= low:
+                rate = r
+        return rate
+
+    def back_rate_of(self, staff_id: str, ledger_rate: float | None, sales: float) -> float | None:
+        """その人のその月のバック率（%）。段階制の人は表から、ほかの人は台帳の率。"""
+        if staff_id in self.back_tier_staff:
+            return self.tier_rate(sales)
+        return ledger_rate
 
     @property
     def cycle_start_time(self) -> time:
