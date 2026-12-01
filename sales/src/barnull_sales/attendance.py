@@ -8,6 +8,8 @@
 - 承認待ちのあいだは、毎日 1 回（approval_remind_time 以降の最初の回）依頼のスレッドでリマインドする
 - 保存してから Slack・Asana に反映する。反映に失敗したら sync_pending を立て、30分ごとの resync がやり直す
 - 時給の額・人件費はログと Slack に出さない（Firestore と非公開の Asana だけ）
+- 管理者の手動入力: Asana「Bar null 勤怠」にタスクを作り（スタッフ名・稼働日・勤務開始・勤務終了）、「勤怠の手動上書き」を
+  「時間を反映」にすると、承認済みの勤怠として記録する（overrides の _manual_new。2026-12-02 本人の依頼）
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from .extract import Parsed
 from .http import ExternalAPIError
 from .slips import now_iso
 from .staff import Staff, StaffIndex
-from .texts import esc, quote, who
+from .texts import esc, norm_person, quote, who
 
 log = logging.getLogger(__name__)
 COLLECTION = "attendance"
@@ -332,11 +334,14 @@ def _span_line(start: datetime, end: datetime, deps: Deps) -> str:
 # ---------------------------------------------------------------- 記録
 def save_record(deps: Deps, person: Staff, d: date, start: datetime, end: datetime, *, event_id: str,
                 line_user_id: str | None, display_name: str | None, reason: str, text: str = "",
-                slack: dict | None = None, sent_at: datetime | None = None) -> dict:
+                slack: dict | None = None, sent_at: datetime | None = None, asana: dict | None = None,
+                note: str = "") -> dict:
     """記録を作る・上書きする（同じイベントは二度当てない）。保存してから Slack・Asana に反映する。
 
     slack: 新しい記録の親メッセージにする Slack の投稿（承認依頼の投稿を、承認後にそのまま記録の親メッセージに書き換える）。
     sent_at: 当てる入力の送信時刻。記録に当てた入力のいちばん新しい送信時刻を applied_sent_at に持つ（それより古い入力は当てない）。
+    asana: 新しい記録に使う Asana のタスク（管理者が Asana で作ったタスク。別のタスクを作らずに、そのタスクを記録のタスクにする）。
+    note: 記録のスレッドに出す一言（訂正の変更前後と同じく、投稿に失敗したら attendance_resync がやり直す）。
     """
     rid = record_id(d, person.staff_id)
     rec = deps.store.get_doc(COLLECTION, rid)
@@ -347,7 +352,7 @@ def save_record(deps: Deps, person: Staff, d: date, start: datetime, end: dateti
         before = {k: rec.get(k) for k in ("start", "end", "hours", "status")}
     else:
         rec = {"record_id": rid, "staff_id": person.staff_id, "business_date": d.isoformat(), "event_ids": [],
-               "history": [], "slack": dict(slack or {}), "asana": {}, "created_at": now_iso(),
+               "history": [], "slack": dict(slack or {}), "asana": dict(asana or {}), "created_at": now_iso(),
                "dry_run": deps.settings.labor.dry_run}
     rec.update(start=start.isoformat(), end=end.isoformat(), hours=hours_of(start, end), status=OK,
                line_user_id=line_user_id or rec.get("line_user_id"), display_name=display_name or rec.get("display_name"),
@@ -356,9 +361,9 @@ def save_record(deps: Deps, person: Staff, d: date, start: datetime, end: dateti
     rec["history"].append({"at": now_iso(), "event_id": event_id, "reason": reason, "before": before})
     if sent_at and (not rec.get("applied_sent_at") or datetime.fromisoformat(rec["applied_sent_at"]) < sent_at):
         rec["applied_sent_at"] = sent_at.isoformat()
-    note = f"訂正：{_span_text(before, deps)} → {_span_text(rec, deps)}（{reason}）" if before else ""
+    fix = f"訂正：{_span_text(before, deps)} → {_span_text(rec, deps)}（{reason}）" if before else ""
     left = (rec.get("after_save") or {}).get("note") or ""     # 前の訂正のスレッドへの投稿がまだなら、消さずに続ける
-    rec["after_save"] = {"note": "\n".join(x for x in (left, note) if x), "payroll": True}
+    rec["after_save"] = {"note": "\n".join(x for x in (left, fix, note) if x), "payroll": True}
     rec["after_save_pending"] = True
     _fill_derived(deps, rec, person)
     deps.store.set_doc(COLLECTION, rid, rec)
@@ -949,8 +954,66 @@ def _announce(deps: Deps) -> None:
 
 
 # ---------------------------------------------------------------- Asana の手動上書き・やり直し
+MANUAL_REASON = "管理者の手動入力（Asana）"
+
+
+def _manual_new(deps: Deps, t: dict) -> bool:
+    """管理者が Asana の勤怠に新しく作ったタスク（記録が無い）を、承認済みの勤怠として記録する。記録したら True。
+    タスクに入れるもの: スタッフ名（台帳の本名か LINE名）かスタッフID、稼働日（営業日）、勤務開始・勤務終了（「0:00」でも ISO でもよい）。
+    記録できないときは、理由をスタッフ管理のチャンネルに出す（呼んだ側が「なし」に戻す）。"""
+    from . import payroll
+
+    index = StaffIndex.load(deps.store)
+    who_ = (t.get("staff_name") or t.get("line_name") or t.get("name") or "").strip()
+    person = index.get(t.get("staff_id")) or index.by_name(t.get("staff_name")) or index.by_name(t.get("line_name"))
+    twins = not person and any(sum(norm_person(getattr(m, a)) == norm_person(n) for m in index.members.values()) > 1
+                               for n in (t.get("staff_name"), t.get("line_name")) if norm_person(n)
+                               for a in ("line_name", "real_name"))
+    try:
+        d = date.fromisoformat((t.get("work_date") or "")[:10])
+    except ValueError:
+        d = None
+    problem, sp = "", None
+    if (t.get("store") or "").strip():
+        problem = "「店舗」が入っている（Bar null の勤怠は店舗を空にしてください）"
+    elif not person:
+        problem = ("同じ名前の人が台帳に2人以上いる（スタッフID に台帳のスタッフID を入れてください）" if twins
+                   else "スタッフが分からない（スタッフ名に台帳の本名か LINE名を入れてください）")
+    elif person.is_manager:
+        problem = "管理者の勤怠は記録しない"
+    elif not d:
+        problem = "稼働日が無い"
+    else:
+        start, end = parse_iso_or_hm(t.get("start", ""), d, deps), parse_iso_or_hm(t.get("end", ""), d, deps)
+        sp = check_span(start, end, deps) if start and end else "勤務開始・勤務終了が読み取れない"
+        if isinstance(sp, str):
+            problem = sp
+        elif payroll.is_confirmed(deps, month_of(d)):
+            problem = f"{d.month}月の給与は確定済み（給与の「調整額」で直してください）"
+        elif deps.store.get_doc(COLLECTION, record_id(d, person.staff_id)):
+            problem = "その日の記録がすでにある（その記録のタスクを直してください。このタスクは消してください）"
+    if problem:
+        link = f"\nAsana：{t['url']}" if t.get("url") else ""
+        deps.notifier.post(deps.settings.labor_channel,
+                           f"{deps.settings.mention}【勤怠の手動入力を記録できませんでした】{esc(who_ or '（名前なし）')}"
+                           f"{f'｜{bizdate.label(d)}' if d else ''}：{problem}。"
+                           f"「勤怠の手動上書き」を「なし」に戻しました。直してから、もう一度「時間を反映」にしてください。{link}")
+        return False
+    # 承認待ちの LINE の入力との前後は、管理者がタスクを直した時刻（ジョブが動いた時刻ではない。その間に届いた入力を古いと見ない）
+    try:
+        at = datetime.fromisoformat((t.get("modified_at") or "").replace("Z", "+00:00"))
+        at = min(at if at.tzinfo else at.replace(tzinfo=_tz(deps)), _now(deps))
+    except ValueError:
+        at = _now(deps)
+    save_record(deps, person, d, sp[0], sp[1], event_id=f"asana-{t['gid']}", line_user_id=None, display_name=None,
+                reason=MANUAL_REASON, sent_at=at, asana={"task_gid": t["gid"], "url": t.get("url") or ""},
+                note="管理者が Asana で入力した勤怠です（承認済みとして記録しました）。")
+    return True
+
+
 def overrides(deps: Deps) -> int:
-    """30分ごと: 管理者が Asana の勤怠タスクで「時間を反映」「対象外」にしたものを取り込む。"""
+    """30分ごと: 管理者が Asana の勤怠タスクで「時間を反映」「対象外」にしたものを取り込む。
+    記録の無いタスク（管理者が Asana で新しく作ったタスク）を「時間を反映」にしたら、承認済みの勤怠として記録する（_manual_new）。"""
     if not deps.labor:
         return 0
     meta = deps.store.get_doc("meta", "labor_overrides") or {}
@@ -961,11 +1024,18 @@ def overrides(deps: Deps) -> int:
         with errs.item(task_gid=t["gid"]):
             found = deps.store.find_docs(COLLECTION, "asana.task_gid", "==", t["gid"])
             if not found:
+                if t["att_manual"] != VOID and _manual_new(deps, t):
+                    n += 1
                 deps.labor.reset_attendance_override(t["gid"])
                 continue
             rec = next(iter(found.values()))
             d = date.fromisoformat(rec["business_date"])
             before = {k: rec.get(k) for k in ("start", "end", "hours", "status")}
+            if (t["att_manual"] != VOID and f"asana-{t['gid']}" in rec.get("event_ids", []) and rec.get("status") == OK
+                    and _same_span(rec, *(parse_iso_or_hm(t.get(k, ""), d, deps) for k in ("start", "end")))):
+                # 手動入力を記録したあと「なし」に戻す前に落ちた回のやり直し: 記録は済んでいるので、戻すだけ
+                deps.labor.reset_attendance_override(t["gid"])
+                continue
             if t["att_manual"] == VOID:
                 rec["status"] = VOID
             else:

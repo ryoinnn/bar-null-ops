@@ -475,3 +475,71 @@ test("過去実績: SPICE 以外の店舗の行は営業利益の突き合わせ
   const aug = j(BN.ledger.month(L, "2026-08", NOW));
   assert.equal(aug.hist, undefined, "ほかの店の行だけの月はシステムの記録"); assert.equal(aug.c.purchase.v, 10000);
 });
+
+/* ---------- 2026-12-02 本人の指摘「スタッフ管理で時給等を入力しても反映されない。人件費が正しく出ず、ダッシュボードで見れない」 ---------- */
+// 本番の 11 月（光）の形。台帳を入れる前は、給与の見込みはバック率・時給が空で 0 円、勤怠の時給の額も空だった
+const hikaruLedger = { kind: "スタッフ", wage: 2500, wageFrom: "2026-10-27", rate: 10 };
+const hikaruAtt = (amt) => [["2026-11-03", 1], ["2026-11-04", 7.5], ["2026-11-07", 7.83], ["2026-11-21", 3.75]]
+  .map(([date, hours]) => ({ date, hours, wageAmt: amt ? Math.trunc(hours * 2500) : null }));
+
+test("反映待ち: 台帳を保存した直後（worker が計算し直す前）は、前の条件の給与を「反映待ち」と見分ける（不具合の再現）", () => {
+  const { BN } = load();
+  const before = { status: "見込み", rate: null, kind: "スタッフ", wagePart: 0 };
+  assert.equal(BN.laborStale(hikaruLedger, before, hikaruAtt(false)), true, "勤怠の時給の額が空のまま");
+  assert.equal(BN.laborStale(hikaruLedger, before, hikaruAtt(true)), true, "勤怠は直ったが、給与の記録がまだ");
+  const after = { status: "見込み", rate: 10, kind: "スタッフ", wagePart: 50200 };
+  assert.equal(BN.laborStale(hikaruLedger, after, hikaruAtt(true)), false, "worker が計算し直したあと（本番の 12/01 19:00 以降の値）");
+  assert.equal(hikaruAtt(true).reduce((x, r) => x + r.wageAmt, 0), 50200, "時給の額は worker と同じ切り捨て（7.83h × 2500 = 19575）");
+});
+
+test("反映待ち: バック率・区分・時給の変更、プロモーター、確定した月、適用開始日より前の勤務", () => {
+  const { BN } = load();
+  const doc = { status: "計算済み", rate: 10, kind: "スタッフ", wagePart: 50200 };
+  assert.equal(BN.laborStale({ ...hikaruLedger, rate: 12 }, doc, hikaruAtt(true)), true, "バック率を変えた");
+  assert.equal(BN.laborStale({ ...hikaruLedger, kind: "プロモーター" }, doc, hikaruAtt(true)), true, "プロモーターにした（時給の額が残っている）");
+  assert.equal(BN.laborStale({ ...hikaruLedger, wage: 3000, wageFrom: "2026-11-05" }, doc, hikaruAtt(true)), true, "11/5 からの時給を変えた（11/7・11/21 が前の額）");
+  assert.equal(BN.laborStale({ ...hikaruLedger, wage: 3000, wageFrom: "2026-12-01" }, doc, hikaruAtt(true)), false, "来月からの時給は、この月の勤務に関係ない");
+  assert.equal(BN.laborStale(hikaruLedger, { ...doc, status: "確定" }, hikaruAtt(false)), false, "確定した月は見ない");
+  assert.equal(BN.laborStale({ kind: "プロモーター", wage: null, wageFrom: "", rate: null }, { status: "見込み", rate: null, kind: "プロモーター", wagePart: 0 }, []), false, "えりか（プロモーター・バック率なし）");
+  assert.equal(BN.laborStale({ kind: "", wage: null, wageFrom: "", rate: null }, null, [{ date: "2026-11-03", hours: 1, wageAmt: null }]), false, "時給が無い人は、時給の額が空でも反映待ちではない（時給未設定）");
+  assert.equal(BN.laborStale(hikaruLedger, null, hikaruAtt(true)), false, "給与の記録が無い月（勤怠は今の時給）");
+});
+
+test("今月の人件費: 給与の記録が1件も無い今月（自動計算の月）は「見込み ¥0」にして、利益を出す。過去の月は記録なしのまま", async () => {
+  const { BN } = load();
+  const pages = [
+    page([slip("S1", "2026-12-01", 30000), slip("S2", "2026-11-20", 10000)]),
+    ...(BN.IDS.hist.prod ? [page([])] : []),
+    page([fixedTask("家賃", { amount: 60000, start: "2026-01" })]),
+    page([payTask("2026-11", 146125, { status: "見込み" })]),
+    page([purTask("P-1", "2026-11-25", 1000), purTask("P-2", "2026-12-01", 2000)]),
+    page([supTask("2026-11-20", 100), supTask("2026-12-01", 300)]),
+  ];
+  const L = BN.ledger.create("prod");
+  await BN.ledger.load(mcpOf(pages), L);
+  const now = Date.UTC(2026, 11, 1, 18);   // 2026-12-02 03:00 JST（営業日は 12/01）
+  const dec = j(BN.ledger.month(L, "2026-12", now));
+  assert.deepEqual(dec.c.labor, { s: "est", v: 0 }, "以前は「記録なし」で、ダッシュボードに人件費と利益が出なかった");
+  assert.equal(dec.complete, true); assert.equal(dec.est, true);
+  assert.equal(dec.ref, 30000 - (0 + 2000 + 300 + 0 + 60000));
+  const nov = j(BN.ledger.month(L, "2026-11", now));
+  assert.deepEqual(nov.c.labor, { s: "est", v: 146125 }, "11 月は給与の見込みの合計");
+  const oct = j(BN.ledger.month(L, "2026-10", now));
+  assert.equal(oct.c.labor.s, "none", "過去の月で記録が無いのは「記録なし」（0 円にしない）");
+  const L2 = BN.ledger.create("prod");
+  await BN.ledger.load(mcpOf([page([]), ...(BN.IDS.hist.prod ? [page([])] : []), page([]), { code: "not_granted" }, page([]), page([])]), L2);
+  assert.equal(j(BN.ledger.month(L2, "2026-12", now)).c.labor.s, "error", "給与を読めないときは 0 円にしない");
+});
+
+test("給与の自動計算を始めた月は sales.toml の payroll_since と同じ", () => {
+  const { BN } = load();
+  const toml = readFileSync(fileURLToPath(new URL("../../sales.toml", import.meta.url)), "utf8");
+  const m = toml.match(/^payroll_since\s*=\s*"(\d{4}-\d{2})"/m);
+  assert.ok(m, "sales.toml に payroll_since がある");
+  assert.equal(BN.ledger.PAYROLL_SINCE, m[1]);
+});
+
+test("反映待ち: 管理者にした人は見ない（給与の対象外で、worker は計算し直さない）", () => {
+  const { BN } = load();
+  assert.equal(BN.laborStale({ ...hikaruLedger, kind: "管理者" }, { status: "計算済み", rate: 10, kind: "スタッフ", wagePart: 50200 }, hikaruAtt(true)), false);
+});

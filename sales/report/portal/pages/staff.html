@@ -298,6 +298,13 @@ function figures(p, period) {
   return { ...out, att, slips, rate: out.doc ? out.doc.rate : p.rate, noWage: p.kind !== "プロモーター" && att.some((r) => r.wageAmt == null) };
 }
 const active = (x) => x.days || x.sales || x.cost;
+/* 台帳の変更が、まだ給与に反映されていない月か（判定は common.js の BN.laborStale。2026-12-02 本人の指摘） */
+function stale(p, m) {
+  const d = state.data;
+  return BN.laborStale(p, d.pay.find((r) => r.sid === p.sid && r.month === m) || null, d.att.filter((r) => r.sid === p.sid && ym(r.date) === m));
+}
+const staleIn = (p, period) => !!p.gid && monthsIn(period).some((m) => stale(p, m));
+const STALE_TEXT = "台帳の変更（時給・バック率・区分）を、まだ給与に反映していません。30分以内に計算し直します（それまでは前の条件の数字です）。少し待ってから「更新」を押してください。";
 function dataStart() {
   const d = state.data; let first = today();
   [...d.att.map((r) => r.date), ...d.pay.map((r) => r.month + "-01"), ...d.slips.filter((s) => s.sid).map((s) => s.date)].forEach((s) => { if (s < first) first = s; });
@@ -407,6 +414,8 @@ function renderOverview(view) {
   const notes = [
     lost.length ? `担当を照合できない伝票 ${lost.length}件・${yen(sum(lost, (s) => s.amount))}（台帳の LINE名を確かめてください）` : null,
     noSid ? `スタッフID の無い記録 ${noSid}件（集計に入っていません）` : null].filter(Boolean);
+  const waitP = people().filter((p) => staleIn(p, per));
+  if (waitP.length) notes.unshift(`反映待ち：${waitP.map((p) => p.name).join("、")}。${STALE_TEXT}`);
   const noWage = act.filter((r) => r.x.noWage).length;
   if (notes.length) view.append(h("div", { class: "notice" }, ...notes.map((t) => h("div", { text: t }))));
   view.append(
@@ -514,10 +523,12 @@ function renderPerson(view) {
   if (!p) { state.sid = null; return render(); }
   $("staff-title").textContent = p.name;
   const per = state.sel, x = figures(p, per), ratio = x.cost ? x.sales / x.cost : null;
+  const wait = staleIn(p, per);
   view.append(h("div", {}, h("button", { type: "button", class: "btn plain", onclick: () => { stopAi(); state.sid = null; render(); }, text: "← 一覧へ戻る" })));
+  if (wait) view.append(h("div", { class: "notice" }, h("strong", { text: "反映待ち" }), STALE_TEXT));
   view.append(h("section", { class: "kpis" },
     kpi("売上", yen(x.sales)),
-    kpi("コスト（給与）", yen(x.cost), x.status + (x.noWage ? "・時給未設定の勤務あり" : "") + (x.noPay ? "・給与が空の記録あり（時給の分だけ）" : "")),
+    kpi("コスト（給与）", yen(x.cost), x.status + (wait ? "・反映待ち" : "") + (x.noWage ? "・時給未設定の勤務あり" : "") + (x.noPay ? "・給与が空の記録あり（時給の分だけ）" : "")),
     kpi("売上 ÷ コスト", times(ratio)),
     kpi("勤務時間", hrs(x.hours), `${x.days}日`),
     kpi("顧客組数", `${x.count}組`, x.count ? `1組あたり ${yen(x.sales / x.count)}` : "")));
@@ -681,7 +692,7 @@ async function saveConditions(p, f, btn, msg, ask) {
   try {
     try {
       wrote = await BN.writeTasks(state.mcp, [task], env) === "ok";
-      text = wrote ? "保存しました。勤怠・給与には30分以内に反映されます。" : "保存の結果を確認できませんでした。読み直した内容を確認してください";
+      text = wrote ? "保存しました。勤怠の時給の額・給与は、30分以内に新しい条件で計算し直します（それまでは「反映待ち」と出ます）。" : "保存の結果を確認できませんでした。読み直した内容を確認してください";
     } catch (e) {
       console.warn("スタッフ管理: 保存に失敗", e?.code || e?.message || e);
       if (BN.writeDenied(e)) {

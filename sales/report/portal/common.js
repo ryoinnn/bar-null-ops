@@ -381,6 +381,12 @@
              sales: revenue, slipCount: null, rent: 0, revenue, varKnown: sp.v.labor + sp.v.purchase + sp.v.supplies + sp.v.fee, fixed: c.fixed.v, known: sp.known,
              complete, settled: complete, est: false, profit: complete && revenue != null ? revenue - sp.known : null, ref: complete && revenue != null ? revenue - sp.known : null };
   }
+  /* 給与の自動計算を始めた月（sales.toml の [labor] payroll_since と同じ値）。これより前の月は手で入れた給与の記録だけ */
+  const PAYROLL_SINCE = "2026-11";
+  /* 給与の記録が1件も無い今月（自動計算の月）は、人件費を「見込み ¥0」にする。
+     worker は承認した勤怠・本人の売上ができた人から「見込み」を作るので、記録が無い ＝ まだ給与になる勤務・売上が無い。
+     「記録なし」にすると、月初めのダッシュボードで利益が出なくなる（2026-12-02 本人の指摘）。過去の月は「記録なし」のまま */
+  const laborZero = (m, today) => m === today.slice(0, 7) && m >= PAYROLL_SINCE;
   function ledgerMonth(L, m, now) {
     if (useHist(L, m)) return histMonth(L, m);
     const today = todayBiz(now);
@@ -388,7 +394,8 @@
     const pay = L.payroll ? L.payroll[m] : null, pur = L.purchase ? L.purchase[m] : null, sup = L.supplies ? L.supplies[m] : null;
     const fx = ledgerFixed(L, m);
     const c = {
-      labor: L.payrollState === "ok" ? (pay ? { s: pay.partial ? "partial" : pay.est ? "est" : "ok", v: pay.total } : { s: "none", v: null }) : { s: L.payrollState, v: null },
+      labor: L.payrollState === "ok" ? (pay ? { s: pay.partial ? "partial" : pay.est ? "est" : "ok", v: pay.total }
+        : laborZero(m, today) ? { s: "est", v: 0 } : { s: "none", v: null }) : { s: L.payrollState, v: null },
       purchase: L.purchaseState === "ok" ? ledgerRecorded(L, "purchase", m, pur, today) : { s: L.purchaseState, v: null },
       supplies: L.suppliesState === "ok" ? ledgerRecorded(L, "supplies", m, sup, today) : { s: L.suppliesState, v: null },
       fee: sl ? { s: "ok", v: sl.fee } : { s: L.error ? "error" : "wait", v: null },
@@ -410,6 +417,23 @@
       profit: settled && revenue != null ? revenue - known : null,
       ref: complete && revenue != null ? revenue - known : null };   // 費用はそろい、レンタルだけ未確定の月の参考値（費用が欠けた月は大きく出て誤解を招くので出さない）
   }
+  /* ---------- 台帳の変更の「反映待ち」（スタッフ管理。2026-12-02 本人の指摘: 時給等を入れても反映されないように見えた） ----------
+     ポータルで保存した台帳の値は Asana にすぐ入るが、worker が読んで勤怠の「時給の額」と給与を計算し直すのは30分ごと（staff_sync）。
+     そのあいだは前の条件の数字のままなので、黙って出さずに「反映待ち」と知らせる。
+     p: 台帳の人 { kind, wage, wageFrom, rate }／doc: その月の給与の記録 { status, rate, kind, wagePart }（無ければ null）／
+     att: その人のその月の勤怠 [{ date, hours, wageAmt }]。確定した月は見ない（確定後は自動で計算し直さない）。
+     時給の額は worker と同じく 稼働時間 × 時給 の切り捨て（attendance._fill_derived）。適用開始日より前の勤務は前の時給なので比べない */
+  function laborStale(p, doc, att) {
+    if ((doc && doc.status === "確定") || p.kind === "管理者") return false;   // 管理者は給与の対象外（worker は計算し直さない）
+    const wageP = p.kind !== "プロモーター", list = att || [];
+    if (!wageP && list.some((r) => r.wageAmt != null)) return true;
+    if (wageP && p.wage != null && list.some((r) => r.wageAmt == null || ((!p.wageFrom || r.date >= p.wageFrom) && r.wageAmt !== Math.trunc(r.hours * p.wage)))) return true;
+    if (!doc) return false;
+    if ((p.rate == null ? null : p.rate) !== (doc.rate == null ? null : doc.rate)) return true;
+    if (p.kind && doc.kind && p.kind !== doc.kind) return true;
+    return wageP && (doc.wagePart || 0) !== list.reduce((x, r) => x + (r.wageAmt || 0), 0);
+  }
+
   const LEDGER_STATE = { ok: "記録済み", est: "見込み", partial: "一部のみ", none: "記録なし", wait: "読み込み中", error: "読めませんでした", off: "—" };
   const HIST_MARK = "過去実績（月次の資料から）";   // 過去実績の月に付ける印（全ページ共通）
   /* 重なる月（システムの記録がある月）の過去実績。比べるために残したもの。無ければ null */
@@ -418,7 +442,7 @@
   /* ポータルの版（X.Y.Z。2026-11-16 本人指定。契約 §1b）。公開のたびに上げる。
      X: 画面の構成・見た目を大きく変える、契約の互換が崩れる／Y: 画面・機能を足す／Z: 修正・文言・小さな見た目。
      version()（書き込みの回数）とは別のもの */
-  const PORTAL_VERSION = "3.2.1";
+  const PORTAL_VERSION = "3.2.2";
 
   /* ---------- 月ごとの推移に出す月（契約 §1b。2026-11-17 全ページでそろえた） ----------
      年を選んだとき: その年の1〜12月。月・週を選んだとき: その月までの n か月（既定 12）。
@@ -531,11 +555,11 @@
   root.BN = Object.freeze({
     VERSION: PORTAL_VERSION,
     IDS, SERVER, OPT, env, todayBiz, dayDiff, fail, errText, writeDenied, canManage, gen,
-    fieldsOf, txt, num, dateOf, readAll, writeTasks, coverage,
+    fieldsOf, txt, num, dateOf, readAll, writeTasks, coverage, laborStale,
     version: () => version,
     trendMonths, addMonth, prevRows, popup, CUR_MARK,
     fixed: Object.freeze({ parse: parseFixed, month: fixedMonth, FIELDS: FIXED_FIELDS }),
-    ledger: Object.freeze({ create: ledgerCreate, load: ledgerLoad, month: ledgerMonth, fixed: ledgerFixed, VAR: VAR_KEYS, STATE: LEDGER_STATE, daysIn }),
+    ledger: Object.freeze({ create: ledgerCreate, load: ledgerLoad, month: ledgerMonth, fixed: ledgerFixed, VAR: VAR_KEYS, STATE: LEDGER_STATE, daysIn, PAYROLL_SINCE }),
     hist: Object.freeze({ UNTIL: HIST_UNTIL, FIELDS: HIST_FIELDS, MAP: HIST_MAP, MARK: HIST_MARK, parse: parseHist, byMonth: histByMonth, split: histSplit,
                           compare: histCompare, use: useHist }),
   });

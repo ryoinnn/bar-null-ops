@@ -102,7 +102,8 @@ class AsanaLaborTracker:
 
     def _decode(self, task: dict) -> dict:
         by_gid = {self._gid(k): k for k in self.fields}
-        out = {"gid": task["gid"], "modified_at": task.get("modified_at")}
+        out = {"gid": task["gid"], "modified_at": task.get("modified_at"), "name": task.get("name") or "",
+               "url": task.get("permalink_url") or ""}
         for c in task.get("custom_fields", []):
             key = by_gid.get(c.get("gid"))
             if not key:
@@ -129,7 +130,7 @@ class AsanaLaborTracker:
 
     def _list(self, project_key: str, since: str | None) -> list[dict]:
         params = {"project": self.projects[project_key],
-                  "opt_fields": "name,modified_at,custom_fields.gid,custom_fields.resource_subtype,custom_fields.type,"
+                  "opt_fields": "name,modified_at,permalink_url,custom_fields.gid,custom_fields.resource_subtype,custom_fields.type,"
                                 "custom_fields.text_value,custom_fields.number_value,custom_fields.date_value,"
                                 "custom_fields.enum_value.name"}
         if since:
