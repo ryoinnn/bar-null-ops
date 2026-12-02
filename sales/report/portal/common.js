@@ -433,6 +433,45 @@
   const man_ = (v) => `${(v / 10000).toLocaleString("ja-JP")}万円`;
   const tierText = () => BACK_TIERS.map(([low, r], i) => i + 1 < BACK_TIERS.length && low === 0 ? `${man_(BACK_TIERS[1][0])}未満 ${r}%` : `${man_(low)}〜 ${r}%`).join("・");
 
+  /* ---------- 伝票の持ち主（スタッフ管理。worker の StaffIndex.owner と同じ規則。2026-12-02 本人の依頼） ----------
+     「プロモーターフラグ：」に名前があれば、台帳の区分「プロモーター」の人（LINE名、合わなければ本名。そのままで合わなければ
+     ひらがな・カタカナをそろえて照合する。えりか＝エリカ）。合う人がいなければ誰の売上にもしない（lost。worker は Slack で知らせる）。
+     フラグは PROMOTER_SINCE（sales.toml の [labor] promoter_since と同じ値。テストで確かめる）の月の伝票から。より前は欄を数えず、欄の無い伝票と同じく送った人の売上。
+     フラグが無ければ送った人（担当（LINE）の表示名を台帳の LINE名、無ければ本名で照合。LINE名が2人以上に合えば決めない） */
+  const PROMOTER_SINCE = "2026-12";
+  const normPerson = (s) => (s || "").normalize("NFKC").replace(/\s/g, "").replace(/(様|さま|さん)/gu, "");
+  const staffKey = (s) => normPerson(s).replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+  const usesPromoter = (date) => !PROMOTER_SINCE || (date || "").slice(0, 7) >= PROMOTER_SINCE;
+  /* 名前 → { sid, why }。why: "" ＝ 合った／空、"ambiguous" ＝ 2人以上、"not_promoter" ＝ 区分がプロモーターでない、"not_found" ＝ 台帳に無い */
+  function promoterOf(staff, name) {
+    if (!normPerson(name)) return { sid: null, why: "" };
+    const pros = staff.filter((s) => s.kind === "プロモーター");
+    for (const key of [normPerson, staffKey]) {
+      const want = key(name);
+      for (const attr of ["line", "real"]) {
+        const hits = pros.filter((s) => key(s[attr]) === want);
+        if (hits.length === 1) return { sid: hits[0].sid, why: "" };
+        if (hits.length > 1) return { sid: null, why: "ambiguous" };
+      }
+    }
+    const want = staffKey(name);
+    const other = staff.some((s) => s.kind !== "プロモーター" && (staffKey(s.line) === want || staffKey(s.real) === want));
+    return { sid: null, why: other ? "not_promoter" : "not_found" };
+  }
+  /* 伝票 [{ date, promoter, sender }] に sid（持ち主）・lost（照合できない）・byPromoter（フラグで決めた）を付ける。staff: [{ sid, kind, line, real }] */
+  function slipOwners(staff, slips) {
+    const index = (attr) => { const m = new Map(); staff.forEach((s) => { const k = normPerson(s[attr]); if (k) m.set(k, m.has(k) ? null : s.sid); }); return m; };
+    const byLine = index("line"), byReal = index("real");
+    const sender = (k) => byLine.has(k) ? byLine.get(k) : (byReal.get(k) || null);
+    slips.forEach((s) => {
+      s.byPromoter = !!normPerson(s.promoter) && usesPromoter(s.date);
+      if (s.byPromoter) { s.sid = promoterOf(staff, s.promoter).sid; s.lost = !s.sid; return; }
+      const k = normPerson(s.sender);
+      s.sid = sender(k); s.lost = !!k && !s.sid;
+    });
+    return slips;
+  }
+
   /* ---------- 台帳の変更の「反映待ち」（スタッフ管理。2026-12-02 本人の指摘: 時給等を入れても反映されないように見えた） ----------
      ポータルで保存した台帳の値は Asana にすぐ入るが、worker が読んで勤怠の「時給の額」と給与を計算し直すのは30分ごと（staff_sync）。
      そのあいだは前の条件の数字のままなので、黙って出さずに「反映待ち」と知らせる。
@@ -459,7 +498,7 @@
   /* ポータルの版（X.Y.Z。2026-11-16 本人指定。契約 §1b）。公開のたびに上げる。
      X: 画面の構成・見た目を大きく変える、契約の互換が崩れる／Y: 画面・機能を足す／Z: 修正・文言・小さな見た目。
      version()（書き込みの回数）とは別のもの */
-  const PORTAL_VERSION = "3.3.0";
+  const PORTAL_VERSION = "3.4.0";
 
   /* ---------- 月ごとの推移に出す月（契約 §1b。2026-11-17 全ページでそろえた） ----------
      年を選んだとき: その年の1〜12月。月・週を選んだとき: その月までの n か月（既定 12）。
@@ -573,6 +612,7 @@
     VERSION: PORTAL_VERSION,
     IDS, SERVER, OPT, env, todayBiz, dayDiff, fail, errText, writeDenied, canManage, gen,
     fieldsOf, txt, num, dateOf, readAll, writeTasks, coverage, laborStale,
+    slips: Object.freeze({ owners: slipOwners, promoter: promoterOf, key: staffKey, uses: usesPromoter, PROMOTER_SINCE }),
     back: Object.freeze({ TIERS: BACK_TIERS, STAFF: BACK_TIER_STAFF, tiered: isTiered, rate: tierRate, text: tierText, rateFor, label: backLabel }),
     version: () => version,
     trendMonths, addMonth, prevRows, popup, CUR_MARK,

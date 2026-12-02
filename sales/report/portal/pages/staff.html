@@ -237,13 +237,8 @@ async function load(refresh) {
     if (!live()) return;
     const d = { env, staff: st.map(parseStaff), att: at.map(parseAtt).filter(Boolean), pay: pa.map(parsePay).filter(Boolean),
                 slips: sl.map(parseSlip).filter(Boolean), at: Date.now() };
-    // 伝票の持ち主（プロモーターフラグ → その名前、無ければ送った人）。名前は台帳の LINE名、無ければ本名で照合（worker の by_name と同じ順）
-    const norm = (s) => (s || "").normalize("NFKC").replace(/\s/g, "").replace(/(様|さま|さん)/gu, "");
-    const index = (attr) => { const m = new Map(); d.staff.forEach((s) => { const k = norm(s[attr]); if (k) m.set(k, m.has(k) ? null : s.sid); }); return m; };   // 2人以上に合う名前は null
-    const byLine = index("line"), byReal = index("real");
-    // LINE名が2人以上で重なるときは決めない（本名の照合に進まない。worker と同じ）
-    const owner = (k) => byLine.has(k) ? byLine.get(k) : (byReal.get(k) || null);
-    d.slips.forEach((s) => { const k = norm(s.promoter || s.sender); s.sid = owner(k); s.lost = !!k && !s.sid; });
+    // 伝票の持ち主（プロモーターフラグ → 台帳のプロモーター、無ければ送った人。worker の StaffIndex.owner と同じ規則。common.js の BN.slips）
+    BN.slips.owners(d.staff, d.slips);
     state.data = d;
     state.sel = state.sel || periodByKey(store.get("staff-sel") || "") || monthP(ym(today()));
     render();
@@ -415,10 +410,15 @@ function renderOverview(view) {
   const hsum = sum(staffRows, (r) => r.x.hours);
   // 集計に入っていない記録（この期間）を、黙って落とさずに知らせる
   const inPer = (s) => s >= per.start && s <= per.end;
-  const lost = state.data.slips.filter((s) => s.lost && inPer(s.date));
+  const lost = state.data.slips.filter((s) => s.lost && !s.byPromoter && inPer(s.date));
+  const lostP = state.data.slips.filter((s) => s.lost && s.byPromoter && inPer(s.date));   // プロモーターフラグの名前が台帳のプロモーターに合わない
+  const WHY_P = { not_found: "は台帳に無い", ambiguous: "は台帳のプロモーターの2人以上に合う", not_promoter: "は区分がプロモーターでない" };   // worker の知らせと同じ分け方
   const noSid = state.data.att.filter((r) => !r.sid && inPer(r.date)).length
     + (per.kind === "week" ? 0 : state.data.pay.filter((r) => !r.sid && inPer(r.month + "-01")).length);
   const notes = [
+    lostP.length ? `プロモーターが分からない伝票 ${lostP.length}件・${yen(sum(lostP, (s) => s.amount))}（集計に入っていません。` +
+      [...new Set(lostP.map((s) => s.promoter))].map((n) => `「${n}」${WHY_P[BN.slips.promoter(state.data.staff, n).why] || ""}`).join("、") +
+      `。台帳の LINE名・本名・区分「プロモーター」を確かめてください）` : null,
     lost.length ? `担当を照合できない伝票 ${lost.length}件・${yen(sum(lost, (s) => s.amount))}（台帳の LINE名を確かめてください）` : null,
     noSid ? `スタッフID の無い記録 ${noSid}件（集計に入っていません）` : null].filter(Boolean);
   const waitP = people().filter((p) => staleIn(p, per));

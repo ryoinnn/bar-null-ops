@@ -581,3 +581,30 @@ test("段階制のバック率: 人ごとの率・見出し・負の売上（ス
   assert.equal(BN.back.label(K, 10), "バック（10%）");
   assert.equal(BN.back.label(K, null), "バック（—）");
 });
+
+/* ---------- 伝票の持ち主（プロモーターフラグ。2026-12-02 本人の依頼）。事例は worker のテストと同じファイル ---------- */
+const CASES = JSON.parse(readFileSync(fileURLToPath(new URL("../promoter_cases.json", import.meta.url)), "utf8"));
+
+test("伝票の持ち主: worker（test_promoter_owner.py）と同じ事例で同じ答え", () => {
+  const { BN } = load();
+  assert.equal(BN.slips.PROMOTER_SINCE, CASES.promoter_since);
+  const slips = BN.slips.owners(CASES.staff, CASES.cases.map((c) => ({ date: c.date, promoter: c.promoter, sender: c.sender })));
+  CASES.cases.forEach((c, i) => {
+    const label = `${c.promoter || "-"}/${c.sender || "-"}/${c.date}`;
+    assert.equal(slips[i].sid, c.sid, label);
+    assert.equal(slips[i].lost, c.lost ?? (c.sid == null), label + "（lost）");
+    if (c.promoter.trim() && BN.slips.uses(c.date)) {
+      assert.equal(slips[i].byPromoter, true, label);
+      assert.equal(BN.slips.promoter(CASES.staff, c.promoter).why, c.why, label + "（理由）");
+    }
+  });
+});
+
+test("伝票の持ち主: カタカナをひらがなにそろえる・月の境目", () => {
+  const { BN } = load();
+  assert.equal(BN.slips.key("エリカ様"), "えりか");
+  assert.equal(BN.slips.key("ヴァ ヵヶ"), "ゔぁゕゖ");
+  assert.equal(BN.slips.uses("2026-11-30"), false);
+  assert.equal(BN.slips.uses("2026-12-01"), true);
+  assert.equal(BN.slips.uses(""), false);
+});

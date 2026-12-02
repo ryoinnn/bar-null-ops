@@ -2,7 +2,8 @@
 
 - 管理者が Asana の台帳を直す → 30分ごとの sync が読み、Firestore に写す（時給が変わったら履歴に足す）
 - 勤怠の送信者は LINE ID → 台帳、無ければ表示名を台帳の LINE名と照合する（合えば LINE ID を記録する）
-- 伝票の帰属（本人の売上）: プロモーターフラグがあればその名前の人、無ければ伝票を送った人
+- 伝票の帰属（本人の売上）: プロモーターフラグがあればその名前の人（台帳の区分がプロモーターの人だけ。ひらがな・カタカナの
+  違いは同じとみなす。合う人がいなければ誰の売上にもしない）、無ければ伝票を送った人。フラグは [labor] promoter_since の月から
 - 時給・バック率は Firestore と非公開の Asana にだけ置く。ログ・Slack・git には出さない
 """
 
@@ -81,6 +82,17 @@ def staff_id_for_task(task_gid: str) -> str:
     return f"A{task_gid}"
 
 
+AMBIGUOUS, NOT_PROMOTER, NOT_FOUND = "ambiguous", "not_promoter", "not_found"
+# プロモーターフラグの照合の決まりの版。変えたら上げる（デプロイ後の staff_sync が気づき、今月・前月のフラグつき伝票の持ち主を数え直す）。
+# 2026-12-02: 区分「プロモーター」の人だけ・ひらがなとカタカナをそろえる・合わなければ誰でもない（前は区分を問わず by_name）
+PROMOTER_RULES = "2026-12-02"
+
+
+def staff_key(s: str | None) -> str:
+    """プロモーターの名前の照合用（norm_person に加えて、カタカナをひらがなにそろえる。えりか＝エリカ）。"""
+    return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in norm_person(s))
+
+
 class StaffIndex:
     """台帳の全員（数十人までの想定なので、まとめて読む）。"""
 
@@ -112,11 +124,38 @@ class StaffIndex:
                 return None
         return None
 
-    def owner_of(self, slip: Slip) -> Staff | None:
-        """伝票の売上が誰のものか（プロモーターフラグ → その人、無ければ送った人）。"""
-        if slip.promoter_name:
-            return self.by_name(slip.promoter_name)
-        return self.by_line_user(slip.sender_line_user_id) or self.by_name(slip.sender_display_name)
+    def promoter(self, name: str | None) -> tuple[Staff | None, str]:
+        """伝票の「プロモーターフラグ：」の名前 → 台帳の区分「プロモーター」の人（2026-12-02 本人）。
+        LINE名、合わなければ本名で照合する（空白・敬称を除く）。そのままで合わなければ、ひらがな・カタカナをそろえて照合する
+        （えりか／エリカ）。返り値は (人, 合わない理由)。理由: "" ＝ 合った／欄が空、AMBIGUOUS ＝ 2人以上に合う、
+        NOT_PROMOTER ＝ 台帳にはいるが区分がプロモーターではない、NOT_FOUND ＝ 台帳に無い"""
+        if not norm_person(name):
+            return None, ""
+        pros = [m for m in self.members.values() if m.is_promoter]
+        for key in (norm_person, staff_key):
+            want = key(name)
+            for attr in ("line_name", "real_name"):
+                hits = [m for m in pros if key(getattr(m, attr)) == want]
+                if len(hits) == 1:
+                    return hits[0], ""
+                if len(hits) > 1:
+                    return None, AMBIGUOUS
+        want = staff_key(name)
+        others = [m for m in self.members.values() if not m.is_promoter
+                  and want in (staff_key(m.line_name), staff_key(m.real_name))]
+        return None, (NOT_PROMOTER if others else NOT_FOUND)
+
+    def owner(self, promoter: str | None, sender_id: str | None, sender_name: str | None,
+              business_date: str | None, labor) -> Staff | None:
+        """売上が誰のものか。プロモーターフラグ（labor.promoter_since の月から）→ その人（合わなければ誰でもない）、
+        無ければ送った人（LINE ID、無ければ表示名を LINE名と照合）。"""
+        if norm_person(promoter) and labor.uses_promoter(business_date):
+            return self.promoter(promoter)[0]
+        return self.by_line_user(sender_id) or self.by_name(sender_name)
+
+    def owner_of(self, slip: Slip, labor) -> Staff | None:
+        """伝票の売上が誰のものか（owner。labor は [labor] の設定）。"""
+        return self.owner(slip.promoter_name, slip.sender_line_user_id, slip.sender_display_name, slip.business_date, labor)
 
 
 def save(store, staff: Staff) -> None:
@@ -129,13 +168,13 @@ def counts_for_sales(slip: Slip) -> bool:
     return not slip.cancelled and slip.source == "line" and slip.slip_amount is not None and bool(slip.business_date)
 
 
-def sales_by_owner(index: StaffIndex, slips: list[Slip]) -> dict[str, dict]:
-    """{スタッフID: {"sales": 円, "count": 件数}}。持ち主の分からない伝票は数えない。"""
+def sales_by_owner(index: StaffIndex, slips: list[Slip], labor) -> dict[str, dict]:
+    """{スタッフID: {"sales": 円, "count": 件数}}。持ち主の分からない伝票は数えない。labor は [labor] の設定。"""
     out: dict[str, dict] = {}
     for s in slips:
         if not counts_for_sales(s):
             continue
-        owner = index.owner_of(s)
+        owner = index.owner_of(s, labor)
         if not owner:
             continue
         t = out.setdefault(owner.staff_id, {"sales": 0, "count": 0})

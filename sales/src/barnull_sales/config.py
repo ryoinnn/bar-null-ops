@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tomllib
 from dataclasses import dataclass, fields
 from datetime import datetime, time
@@ -100,6 +101,9 @@ class LaborConfig:
     # その月の本人の売上の合計で率を1つ決め、売上の全額に掛ける（超えた分だけ高い率にする方式ではない）。境目の金額は上の段
     back_tiers: tuple = ()
     back_tier_staff: tuple[str, ...] = ()   # 段階制を使う人のスタッフID（それ以外の人は台帳の「バック率（%）」）
+    # 伝票の「プロモーターフラグ：」を本人の売上に数え始める月（YYYY-MM。空 ＝ いつでも）。より前の営業日の伝票は欄を数えず、
+    # 欄の無い伝票と同じく送った人の売上（2026-12-02 本人: 11月分は調整額で扱ったので、さかのぼって付け直さない）
+    promoter_since: str = ""
 
     def __post_init__(self) -> None:
         if isinstance(self.back_tier_staff, str) or isinstance(self.back_tiers, str):
@@ -116,6 +120,12 @@ class LaborConfig:
             raise ValueError("[labor] back_tiers は [[0, 率], [下限, 率], …]（下限は 0 から小さい順、率は 0〜100）")
         if self.back_tier_staff and not tiers:
             raise ValueError("[labor] back_tier_staff があるのに back_tiers がありません")
+        if self.promoter_since and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", self.promoter_since):
+            raise ValueError("[labor] promoter_since は \"YYYY-MM\" で書いてください（例: \"2026-12\"）")
+
+    def uses_promoter(self, business_date: str | None) -> bool:
+        """この営業日の伝票の「プロモーターフラグ：」を本人の売上に数えるか（promoter_since の月から）。"""
+        return not self.promoter_since or (business_date or "")[:7] >= self.promoter_since
 
     def tier_rate(self, sales: float) -> float | None:
         """段階制のその月の率（%）。表が無ければ None。売上が負（返金など）でも最初の段。"""

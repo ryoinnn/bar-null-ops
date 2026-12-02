@@ -1,0 +1,825 @@
+<!-- コスト管理：スタッフ管理（担当: B（人件費・スタッフ管理））。index.html の殻が fetch して差し込む。
+     データ: Asana の「Bar null 勤怠」「Bar null スタッフ台帳」「Bar null 給与」（非公開。docs/profit/contract.md §2）と伝票を、開いた人の Asana コネクタで読む。
+     画面: 左のサイドバーで期間（年 → 月 → 週）を選ぶ。全体（売上とコスト・平均・スタッフ／プロモーター別）→ 個人（勤務条件・ダッシュボード・
+     月ごとの推移（触れると内訳のポップアップ。日ごとの記録は閉じた一覧）・AI の示唆）／給与（月ごとの一覧）。
+     期間の数字: 売上は伝票（プロモーターフラグがあればその人、無ければ送った人）、コストは 時給の額（勤怠）＋ 売上 × バック率。
+     月の給与の記録（見込み・計算済み・確定）がある月は、その記録の値（調整額を含む）を使う。
+     台帳の入力: Asana の update_tasks（ポータルの capabilities に宣言が要る。無ければ「Asana で編集」のリンク）。
+     約束: id は「staff-」で始める／ページだけのスタイルは .pg-staff の下／script は type="module"。 -->
+<style>
+.pg-staff .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:14px 18px}
+.pg-staff .staff-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto}
+.pg-staff .seg{display:inline-flex;padding:3px;border-radius:var(--r-control);background:var(--fill);gap:2px}
+.pg-staff .seg button{border:0;background:none;padding:6px 14px;border-radius:8px;font:inherit;font-size:13.5px;font-weight:650;color:var(--label-2);cursor:pointer}
+.pg-staff .seg button[aria-pressed="true"]{background:var(--accent-fill);color:var(--on-accent)}
+.pg-staff select,.pg-staff input{font:inherit;font-size:14px;color:var(--label);background:rgba(var(--lg-tint),.5);border:1px solid var(--lg-rim);
+  border-radius:8px;padding:7px 10px;box-shadow:inset 0 1px 0 var(--lg-hi);min-width:0}
+.pg-staff .kpis{grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr))}
+.pg-staff .ratio{display:flex;flex-direction:column;gap:8px}
+.pg-staff .ratio .track{position:relative;height:22px;border-radius:11px;background:var(--fill-2);overflow:hidden}
+.pg-staff .ratio .track i{position:absolute;inset:0 auto 0 0;border-radius:11px;background:var(--accent-grad)}
+.pg-staff .ratio .legend{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--label-2)}
+.pg-staff .ratio .legend b{color:var(--label)}
+.pg-staff .split{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px}
+.pg-staff .mini{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+.pg-staff .mini div{display:flex;flex-direction:column;gap:1px;min-width:0}
+.pg-staff .mini span{font-size:12px;color:var(--label-2)}
+.pg-staff .mini b{font-size:17px;font-weight:700;letter-spacing:-.01em;white-space:nowrap}
+.pg-staff .meter{display:grid;grid-template-columns:minmax(60px,1fr) 48px;align-items:center;gap:8px;min-width:120px}
+.pg-staff .meter .bar{height:8px;border-radius:4px;background:var(--fill-2);overflow:hidden}
+.pg-staff .meter .bar i{display:block;height:100%;border-radius:4px;background:var(--accent-grad)}
+.pg-staff .meter .bar i.hi{background:var(--warn)}
+.pg-staff .meter span{font-size:12.5px;text-align:right;color:var(--label-2)}
+.pg-staff tr.click{cursor:pointer}
+.pg-staff tr.click:hover td{background:var(--fill)}
+.pg-staff tr.click:focus-visible{outline:2px solid var(--accent-ring);outline-offset:-2px}
+.pg-staff tr.sec td{font-size:12px;font-weight:700;color:var(--label-2);padding-top:16px}
+.pg-staff tr.tot td{font-weight:700}
+.pg-staff td .sub{font-size:12px;color:var(--label-2)}
+.pg-staff .form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px 16px;margin-top:6px}
+.pg-staff .form label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--label-2);font-weight:600}
+.pg-staff .form .hint{font-weight:500;color:var(--label-3)}
+.pg-staff .actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:14px}
+.pg-staff .actions .msg{font-size:13px;color:var(--label-2)}
+.pg-staff .paycalc{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;font-size:15px}
+.pg-staff .paycalc b{font-size:19px;margin-left:4px}
+.pg-staff .paycalc .op{color:var(--label-3)}
+.pg-staff .ai-out{display:flex;flex-direction:column;gap:12px;margin-top:10px;font-size:14px;line-height:1.7}
+.pg-staff .ai-out h3{margin:0;font-size:13px;color:var(--label-2)}
+.pg-staff .ai-out ul{margin:2px 0 0;padding-left:1.2em}
+.pg-staff .ai-out .lead{font-size:16px;font-weight:650}
+/* 月ごとの推移（ホームの12か月のグラフと同じ作り。縦の目盛りは左に固定、足りない幅は横スクロール） */
+#staff-root{position:relative}
+.pg-staff .chart text{font-size:12px}
+.pg-staff .chart .lab{fill:var(--label);font-weight:700}
+.pg-staff .chart .hit{cursor:pointer;outline:none}
+.pg-staff .chart .hit:hover .bg,.pg-staff .chart .hit:focus-visible .bg{fill:var(--fill)}
+.pg-staff .chart .hit:focus-visible .bg{stroke:var(--accent-ring);stroke-width:2}
+.pg-staff .chart g.mcol:not(.on) .bar{opacity:.55}
+.pg-staff .chart g.mcol:hover .bar,.pg-staff .chart g.mcol:focus-visible .bar{opacity:1}
+.pg-staff .chart-y{font-size:12px;font-weight:700;color:var(--label);margin-bottom:4px}
+.pg-staff .hs{display:flex;min-width:0}
+.pg-staff .hs .yax{flex:none;display:block}
+.pg-staff .hscroll{flex:1;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;padding-bottom:4px}
+.pg-staff .chart .hs svg{display:block;width:auto;max-width:none;height:auto}
+.pg-staff .legend{margin-top:10px}
+.pg-staff .legend .dot{display:inline-block;width:10px;height:10px;border-radius:0;margin-right:4px}
+.pg-staff details.tbl{margin-top:14px;font-size:14px}
+.pg-staff details.tbl summary{cursor:pointer;color:var(--accent-text);margin-bottom:8px}
+</style>
+
+<div class="app pg-staff" id="staff-root">
+  <aside class="side lg" id="staff-side" aria-label="期間">
+    <div class="side-head">
+      <p class="brand">Bar null<small>スタッフ管理</small></p>
+      <button type="button" class="btn tinted navtoggle" id="staff-navtoggle" aria-expanded="false" aria-controls="staff-nav">期間を選ぶ</button>
+    </div>
+    <nav class="nav" id="staff-nav"><p class="empty">読み込んでいます…</p></nav>
+  </aside>
+  <main class="content">
+    <header class="toolbar lg">
+      <div><h1 id="staff-title">スタッフ管理</h1><div class="sub" id="staff-sub">読み込んでいます…</div></div>
+      <div class="staff-tools">
+        <div class="seg" role="group" aria-label="表示">
+          <button type="button" id="staff-tab-overview" aria-pressed="true">スタッフ</button>
+          <button type="button" id="staff-tab-payroll" aria-pressed="false">給与</button>
+        </div>
+        <select id="staff-env" aria-label="データ"><option value="prod">本番</option><option value="test">テスト</option></select>
+        <button type="button" class="btn plain" id="staff-reload">更新</button>
+      </div>
+    </header>
+    <div id="staff-msg"></div>
+    <div id="staff-view" style="display:contents"></div>
+  </main>
+</div>
+
+<script type="module">
+/* ======================= 設定（docs/profit/contract.md §2。読むプロジェクトの ID・環境・Asana の読み書きは common.js の BN） ======================= */
+const BN = window.BN;
+// 台帳の欄（書き込みに使う。カスタムフィールドの gid はワークスペース共通）
+const F = { real: "1220538844483838", line: "1220538739161116", kind: "1220538692870113", joined: "1220538692871045",
+            wage: "1220538672971380", wageFrom: "1220538692881961", rate: "1220538739255903" };
+const KIND_OPT = { "スタッフ": "1220538692870114", "プロモーター": "1220538692870115", "管理者": "1220538692870116" };
+const KINDS = ["スタッフ", "プロモーター"];
+// 読み込みで必ず要る項目（無ければ 0 円と出さずに、読み込みの失敗にする）
+const REQUIRED = {
+  ledger: ["スタッフID", "区分"],
+  attendance: ["稼働日", "勤怠ステータス", "店舗", "スタッフID", "時給の額"],
+  payroll: ["対象月", "給与", "スタッフID"],
+  slips: ["営業日", "伝票金額", "伝票ステータス", "担当（LINE）"],
+};
+
+const $ = (id) => document.getElementById(id);
+const use = (name) => (window.claude && window.claude.use) ? window.claude.use(name) : Promise.resolve(null);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
+};
+const state = {
+  tab: "overview", sid: null, sel: null, openYears: {},
+  data: null,      // { env, staff, att, pay, slips, at }。env は読み込んだときの環境（表示・保存・示唆のキーはこれを使う）
+  ver: null,       // 最後に読み込みを始めたときの BN.version()
+  busy: false,     // 保存中
+  flash: null,     // 保存の結果（{ sid, text }）。読み直しの再描画のあとに1回だけ出す
+  mcp: null, db: null, sample: undefined, canWrite: null, insights: {}, aiRun: null,
+};
+
+/* ======================= 小さな道具 ======================= */
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "text") e.textContent = v;
+    else if (k === "html") e.innerHTML = v;      // 固定の SVG だけに使う
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return e;
+}
+const yen = (v) => v == null ? "—" : "¥" + Math.round(v).toLocaleString("ja-JP");
+const short = (v) => v >= 10000 ? "¥" + (v / 10000).toLocaleString("ja-JP", { maximumFractionDigits: 1 }) + "万" : yen(v);
+const hrs = (v) => v == null ? "—" : (Math.round(v * 100) / 100).toLocaleString("ja-JP") + "h";
+const pct = (v) => v == null || !isFinite(v) ? "—" : (Math.round(v * 1000) / 10).toLocaleString("ja-JP") + "%";
+const times = (v) => v == null || !isFinite(v) ? "—" : (Math.round(v * 10) / 10).toLocaleString("ja-JP") + "倍";
+const sum = (a, f) => a.reduce((s, x) => s + (f(x) || 0), 0);
+const avg = (a) => a.length ? sum(a, (x) => x) / a.length : null;
+const hm = (iso) => iso ? iso.slice(11, 16) : "";
+
+/* ---------- 日付と期間（売上管理と同じ: 週は月曜〜日曜、月をまたぐ週は月で区切る） ---------- */
+const toD = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d)); };
+const toS = (d) => d.toISOString().slice(0, 10);
+const add = (s, n) => { const d = toD(s); d.setUTCDate(d.getUTCDate() + n); return toS(d); };
+const monday = (s) => add(s, -((toD(s).getUTCDay() + 6) % 7));
+const md = (s) => { const d = toD(s); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
+const dayLabel = (s) => `${md(s)}（${"日月火水木金土"[toD(s).getUTCDay()]}）`;
+const ym = (s) => s.slice(0, 7);
+const monthEnd = (s) => { const d = toD(s.slice(0, 8) + "01"); d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCDate(0); return toS(d); };
+const addMonths = (m, n) => { const d = toD(m + "-01"); d.setUTCMonth(d.getUTCMonth() + n); return toS(d).slice(0, 7); };
+const min = (a, b) => a < b ? a : b;
+const today = () => BN.todayBiz();   // 営業日（6:00 区切り）の今日。全ページ共通
+function weeksOf(month) {
+  const ms = month + "-01", me = monthEnd(ms), out = [];
+  for (let s = ms, n = 1; s <= me; n++) {
+    const e = min(add(monday(s), 6), me);
+    out.push({ kind: "week", key: `w:${s}`, start: s, end: e, n, month });
+    s = add(e, 1);
+  }
+  return out;
+}
+const monthP = (m) => ({ kind: "month", key: `m:${m}`, start: m + "-01", end: monthEnd(m + "-01"), month: m });
+const yearP = (y) => ({ kind: "year", key: `y:${y}`, start: `${y}-01-01`, end: `${y}-12-31`, year: y });
+function periodByKey(key) {
+  if (!/^(y:\d{4}|m:\d{4}-(0[1-9]|1[0-2])|w:\d{4}-(0[1-9]|1[0-2])-\d{2})$/.test(key || "")) return null;
+  const k = key.slice(0, 1), v = key.slice(2);
+  if (k === "y") return yearP(v);
+  if (k === "m") return monthP(v);
+  return weeksOf(ym(v)).find((w) => w.start === v) || null;
+}
+function label(p) {
+  if (p.kind === "year") return `${p.year}年`;
+  const [y, m] = p.month.split("-").map(Number);
+  return p.kind === "month" ? `${y}年${m}月` : `${y}年${m}月 第${p.n}週`;
+}
+const inProgress = (p) => p.start <= today() && today() <= p.end;
+const monthsIn = (p) => { const out = []; for (let m = ym(p.start); m <= ym(p.end); m = addMonths(m, 1)) out.push(m); return out; };
+
+/* ======================= Asana の読み込み（読むのは BN.readAll。ここは項目の読み方だけ） ======================= */
+const fieldsOf = BN.fieldsOf;
+const txt = (f, k) => BN.txt(f[k]);
+const num = (f, k) => BN.num(f[k]);
+const dt = (f, k) => BN.dateOf(f[k]) || "";
+const en = (f, k) => f[k]?.enum_value?.name || "";
+
+function parseStaff(t) {
+  const f = fieldsOf(t), real = txt(f, "本名"), line = txt(f, "LINE名");
+  return { gid: t.gid, url: t.permalink_url || "", sid: txt(f, "スタッフID") || "A" + t.gid, real, line,
+           name: real || line || "（名前未設定）", kind: en(f, "区分"), joined: dt(f, "入社日"), wage: num(f, "時給"),
+           wageFrom: dt(f, "時給の適用開始日"), rate: num(f, "バック率（%）") };
+}
+function parseAtt(t) {
+  const f = fieldsOf(t), date = dt(f, "稼働日");
+  if (!date || en(f, "勤怠ステータス") === "対象外" || txt(f, "店舗")) return null;
+  return { sid: txt(f, "スタッフID"), date, hours: num(f, "稼働時間（h）") || 0, wageAmt: num(f, "時給の額"),
+           start: txt(f, "勤務開始"), end: txt(f, "勤務終了"), name: txt(f, "スタッフ名"), line: txt(f, "LINE名"), url: t.permalink_url || "" };
+}
+function parsePay(t) {
+  const f = fieldsOf(t), month = txt(f, "対象月");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return null;   // 手で入った書式違い（「10月」など）は読まない
+  return { sid: txt(f, "スタッフID"), month, name: txt(f, "スタッフ名"), kind: en(f, "区分"), days: num(f, "勤務日数") || 0,
+           hours: num(f, "稼働時間（h）") || 0, sales: num(f, "売上（本人）") || 0, count: num(f, "顧客組数") || 0,
+           wagePart: num(f, "時給の分") || 0, rate: num(f, "バック率（%）"), back: num(f, "バック") || 0,
+           adj: num(f, "調整額") || 0, reason: txt(f, "調整の理由"), pay: num(f, "給与"), status: en(f, "給与ステータス") || "不明",
+           url: t.permalink_url || "" };
+}
+function parseSlip(t) {
+  const f = fieldsOf(t), date = dt(f, "営業日"), amount = num(f, "伝票金額");
+  if (!date || amount == null || en(f, "伝票ステータス") === "対象外" || txt(f, "伝票ID").startsWith("RS-")) return null;
+  return { date, amount, promoter: txt(f, "プロモーター"), sender: txt(f, "担当（LINE）") };
+}
+/* 読み込んで描画する。返り値: true ＝ 読めた／false ＝ 失敗（画面に出した）／undefined ＝ 後から始まった読み込みに替わった */
+async function load(refresh) {
+  const live = BN.gen("staff"), env = BN.env.get();   // 途中で環境を読み直さない（古い読み込みの結果は捨てる）
+  state.ver = BN.version();
+  setMsg(null);
+  $("staff-sub").textContent = "読み込んでいます…";
+  try {
+    state.mcp = state.mcp || await use("mcp");
+    if (!live()) return;
+    if (!state.mcp) {
+      if (state.data) render(); else $("staff-sub").textContent = "";
+      setMsg("Asana につながっていません", "このページで勤怠・給与を読むには、claude.ai で Asana（0x0.co.jp のアカウント）を接続し、ページの許可を出してください。", () => load(true));
+      return false;
+    }
+    const [st, at, pa, sl] = await Promise.all(["ledger", "attendance", "payroll", "slips"].map((k) =>
+      BN.readAll(state.mcp, BN.IDS[k][env], { refresh, required: REQUIRED[k] })));
+    if (!live()) return;
+    const d = { env, staff: st.map(parseStaff), att: at.map(parseAtt).filter(Boolean), pay: pa.map(parsePay).filter(Boolean),
+                slips: sl.map(parseSlip).filter(Boolean), at: Date.now() };
+    // 伝票の持ち主（プロモーターフラグ → その名前、無ければ送った人）。名前は台帳の LINE名、無ければ本名で照合（worker の by_name と同じ順）
+    const norm = (s) => (s || "").normalize("NFKC").replace(/\s/g, "").replace(/(様|さま|さん)/gu, "");
+    const index = (attr) => { const m = new Map(); d.staff.forEach((s) => { const k = norm(s[attr]); if (k) m.set(k, m.has(k) ? null : s.sid); }); return m; };   // 2人以上に合う名前は null
+    const byLine = index("line"), byReal = index("real");
+    // LINE名が2人以上で重なるときは決めない（本名の照合に進まない。worker と同じ）
+    const owner = (k) => byLine.has(k) ? byLine.get(k) : (byReal.get(k) || null);
+    d.slips.forEach((s) => { const k = norm(s.promoter || s.sender); s.sid = owner(k); s.lost = !!k && !s.sid; });
+    state.data = d;
+    state.sel = state.sel || periodByKey(store.get("staff-sel") || "") || monthP(ym(today()));
+    render();
+    return true;
+  } catch (e) {
+    if (!live()) return;
+    console.warn("スタッフ管理: 読み込みに失敗", e?.code || e?.message || e);
+    if (state.data) render(); else $("staff-sub").textContent = "";   // 前に読めた内容（同じ環境）があれば、時刻つきで残す
+    setMsg("勤怠・給与を読み込めませんでした",
+      BN.errText(e, "Asana") + "（勤怠・台帳・給与の Asana プロジェクトは、管理者だけが見られる非公開プロジェクトです。メンバーでない場合は読めません。）",
+      () => load(true));
+    return false;
+  }
+}
+
+/* ======================= 集計 ======================= */
+function people() {
+  const d = state.data, map = new Map();
+  d.staff.forEach((s) => map.set(s.sid, { ...s }));
+  [...d.att, ...d.pay].forEach((r) => {
+    if (r.sid && !map.has(r.sid)) map.set(r.sid, { sid: r.sid, name: r.name || r.line || "（台帳に無い人）", real: "", line: r.line || "", kind: r.kind || "", gid: null });
+  });
+  return [...map.values()].filter((p) => p.kind !== "管理者");
+}
+/* その人のその期間。月の給与の記録がある月は記録の値（調整額を含む）、無い月・週は勤怠と伝票から計算する */
+function figures(p, period) {
+  const d = state.data;
+  const att = d.att.filter((r) => r.sid === p.sid && r.date >= period.start && r.date <= period.end).sort((a, b) => a.date.localeCompare(b.date));
+  const slips = d.slips.filter((s) => s.sid === p.sid && s.date >= period.start && s.date <= period.end);
+  const calc = (a, s, m) => {
+    const sales = sum(s, (x) => x.amount), wagePart = p.kind === "プロモーター" ? 0 : sum(a, (r) => r.wageAmt), rate = rateOf(p, m);
+    const back = rate ? Math.floor(sales * rate / 100) : 0;
+    return { days: a.length, hours: sum(a, (r) => r.hours), sales, count: s.length, wagePart, back, adj: 0, cost: wagePart + back, rate };
+  };
+  let out;
+  if (period.kind === "week") out = { ...calc(att, slips, period.month), status: "勤怠と伝票から計算" };
+  else {
+    out = { days: 0, hours: 0, sales: 0, count: 0, wagePart: 0, back: 0, adj: 0, cost: 0 }; const st = new Set(), rates = new Set();
+    monthsIn(period).forEach((m) => {
+      const doc = d.pay.find((r) => r.sid === p.sid && r.month === m);
+      // 「給与」が空の記録は、時給の分だけを数えて印を付ける（contract.md §2-5。¥0 と見せない）
+      if (doc && doc.pay == null) out.noPay = true;
+      const x = doc ? { ...doc, cost: doc.pay ?? doc.wagePart } : calc(att.filter((r) => ym(r.date) === m), slips.filter((s) => ym(s.date) === m), m);
+      if (!doc && !x.days && !x.sales) return;
+      rates.add(x.rate ?? null);
+      st.add(doc ? doc.status : "勤怠と伝票から計算");
+      for (const k of ["days", "hours", "sales", "count", "wagePart", "back", "adj", "cost"]) out[k] += x[k] || 0;
+      if (doc && period.kind === "month") Object.assign(out, { doc, reason: doc.reason, url: doc.url });
+    });
+    out.status = [...st].join("・") || "記録なし";
+    // 段階制の人は、数えた月の率が1つならその率、月で違えば undefined（見出しは「段階制」だけ）。ほかの人は今までどおり台帳の率
+    out.rate = !BN.back.tiered(p.sid) ? p.rate : rates.size === 1 ? [...rates][0] : rates.size ? undefined : rateOf(p, ym(period.start));
+  }
+  // 給与の記録がある月は、そのときのバック率（台帳の今の率ではない）。時給の額が空の勤務は ¥0 に見えるので印を付ける
+  return { ...out, att, slips, rate: out.doc ? out.doc.rate : out.rate, noWage: p.kind !== "プロモーター" && att.some((r) => r.wageAmt == null) };
+}
+/* その人のその月のバック率。段階制の人（BN.back）は、その月の本人の売上の合計で決まる率。ほかの人は台帳の率 */
+const monthSales = (p, m) => sum(state.data.slips.filter((s) => s.sid === p.sid && ym(s.date) === m), (s) => s.amount);
+const rateOf = (p, m) => BN.back.rateFor(p.sid, p.rate, BN.back.tiered(p.sid) ? monthSales(p, m) : 0);
+const backLabel = (p, rate) => BN.back.label(p.sid, rate);
+const active = (x) => x.days || x.sales || x.cost;
+/* 台帳の変更が、まだ給与に反映されていない月か（判定は common.js の BN.laborStale。2026-12-02 本人の指摘） */
+function stale(p, m) {
+  const d = state.data;
+  return BN.laborStale(p, d.pay.find((r) => r.sid === p.sid && r.month === m) || null, d.att.filter((r) => r.sid === p.sid && ym(r.date) === m));
+}
+const staleIn = (p, period) => !!p.gid && monthsIn(period).some((m) => stale(p, m));
+const STALE_TEXT = "台帳の変更（時給・バック率・区分）を、まだ給与に反映していません。30分以内に計算し直します（それまでは前の条件の数字です）。少し待ってから「更新」を押してください。";
+function dataStart() {
+  const d = state.data; let first = today();
+  [...d.att.map((r) => r.date), ...d.pay.map((r) => r.month + "-01"), ...d.slips.filter((s) => s.sid).map((s) => s.date)].forEach((s) => { if (s < first) first = s; });
+  return first;
+}
+function teamTotal(period) {
+  const rows = people().map((p) => figures(p, period)).filter(active);
+  return { sales: sum(rows, (x) => x.sales), cost: sum(rows, (x) => x.cost), n: rows.length };
+}
+
+/* ======================= サイドバー ======================= */
+function renderNav() {
+  const nav = $("staff-nav"); nav.textContent = "";
+  if (!state.data) return;
+  const t = today(), first = dataStart(), sel = state.sel, months = [];
+  for (let m = ym(t); m >= ym(first); m = addMonths(m, -1)) months.push(m);
+  [...new Set(months.map((m) => m.slice(0, 4)))].forEach((y) => {
+    const yp = yearP(y), open = state.openYears[y] ?? (y === t.slice(0, 4) || sel.start.slice(0, 4) === y);
+    const box = h("div", { class: "year", "data-open": String(open) });
+    const yb = h("button", { type: "button", class: "year-btn", "aria-current": String(sel.key === yp.key), "aria-expanded": String(open),
+      onclick: () => { state.openYears[y] = sel.key === yp.key ? !open : true; select(yp); } },
+      h("span", { class: "yl", html: '<svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>' }, `${y}年`),
+      h("span", { class: "yv num", text: costLabel(yp) }));
+    const list = h("div", { class: "months" });
+    months.filter((m) => m.startsWith(y)).forEach((m) => {
+      const mp = monthP(m), mbox = h("div", { class: "month" });
+      const head = rowBtn(mp, `${Number(m.slice(5))}月`, "月の集計", costLabel(mp)); head.classList.add("month-row");
+      const weeks = h("div", { class: "weeks" });
+      weeksOf(m).filter((w) => w.start <= t).forEach((w) => {
+        const n = BN.dayDiff(w.start, w.end) + 1;
+        weeks.append(rowBtn(w, `第${w.n}週`, `${md(w.start)}〜${md(w.end)}` + (n < 7 ? `（${n}日）` : ""), costLabel(w)));
+      });
+      mbox.append(head, weeks); list.append(mbox);
+    });
+    box.append(yb, list); nav.append(box);
+  });
+}
+function costLabel(p) { const x = teamTotal(p); return x.cost ? short(x.cost) : ""; }
+function rowBtn(p, title, sub, value) {
+  return h("button", { type: "button", class: "row", "aria-current": String(state.sel.key === p.key), onclick: () => select(p) },
+    h("span", { class: "t" }, h("b", {}, title, inProgress(p) ? h("span", { class: "tag", text: "集計中" }) : null), h("span", { text: sub })),
+    h("span", { class: "v num", text: value }));
+}
+function select(p) {
+  stopAi();
+  state.sel = p; store.set("staff-sel", p.key);
+  $("staff-side").classList.remove("open"); $("staff-navtoggle").setAttribute("aria-expanded", "false");
+  render();
+}
+
+/* ======================= 描画 ======================= */
+function setMsg(title, body, retry) {
+  const box = $("staff-msg"); box.textContent = "";
+  if (!title) return;
+  box.append(h("div", { class: "notice" }, h("strong", { text: title }), body || "",
+    retry ? h("div", { style: "margin-top:10px" }, h("button", { class: "btn tinted", type: "button", onclick: retry, text: "もう一度読み込む" })) : null));
+}
+const kpi = (lb, v, d) => h("div", { class: "kpi lg lg--text" }, h("span", { class: "lb", text: lb }), h("span", { class: "v num", text: v }), h("span", { class: "d", text: d || "　" }));
+const card = (title, cap, ...kids) => h("section", { class: "card lg lg--text" }, h("h2", { text: title }), cap ? h("p", { class: "cap", text: cap }) : null, ...kids);
+// 定義の脚注は閉じた <details> に入れる（契約 §1b。見た目は shared.css の .defs）
+const defs = (...lines) => h("details", { class: "defs" }, h("summary", { text: "数字の定義" }), ...lines.map((t) => h("p", { text: t })));
+const fact = (k, v, sub) => h("div", { class: "fact" }, h("span", { class: "k", text: k }), h("span", { class: "v num", text: v }), sub ? h("span", { class: "k", text: sub }) : null);
+function meter(ratio) {
+  const w = ratio == null || !isFinite(ratio) ? 0 : Math.min(ratio, 1) * 100;
+  return h("div", { class: "meter" }, h("div", { class: "bar" }, h("i", { class: ratio > 0.6 ? "hi" : null, style: `width:${w}%` })), h("span", { class: "num", text: pct(ratio) }));
+}
+const statusPill = (s) => h("span", { class: "pill" + (s === "確定" ? " ok" : s === "計算済み" ? "" : " rv"), text: s });
+const tableWrap = (heads, numCols, tbody) => h("div", { class: "tablewrap num", style: "max-height:none" }, h("table", {},
+  h("thead", {}, h("tr", {}, ...heads.map((t, i) => h("th", { class: numCols.includes(i) ? "n" : null, text: t })))), tbody));
+function clickRow(fn, ...cells) { return h("tr", { class: "click", tabindex: 0, onclick: fn, onkeydown: (e) => { if (e.key === "Enter") fn(); } }, ...cells); }
+
+/* ---------- ポップアップ（common.js の BN.popup。全ページ共通の作り） ---------- */
+const POP = BN.popup("staff-root");
+
+function render() {
+  $("staff-tab-overview").setAttribute("aria-pressed", String(state.tab === "overview"));
+  $("staff-tab-payroll").setAttribute("aria-pressed", String(state.tab === "payroll"));
+  const view = $("staff-view"); view.textContent = "";
+  // 描き直す前にポップアップを閉じる（押して留めた月は出し直す。個人の画面を離れたら忘れる）
+  POP.reset(); if (!state.sid) POP.forget();
+  renderNav();
+  if (!state.data) return;
+  const p = state.sel;
+  $("staff-sub").textContent = `${state.data.env === "test" ?"テスト用のデータ・" : ""}${label(p)}・` +
+    `${new Date(state.data.at).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })} 時点`;
+  if (state.sid) return renderPerson(view);
+  if (state.tab === "payroll") return renderPayroll(view);
+  renderOverview(view);
+}
+
+/* ---------- 全体 ---------- */
+function renderOverview(view) {
+  $("staff-title").textContent = "スタッフ管理";
+  const per = state.sel, rows = people().map((p) => ({ p, x: figures(p, per) }));
+  const act = rows.filter((r) => active(r.x));
+  const sales = sum(act, (r) => r.x.sales), cost = sum(act, (r) => r.x.cost), ratio = sales ? cost / sales : null;
+  const kindOf = (r) => r.p.kind || "スタッフ";
+  const staffRows = act.filter((r) => kindOf(r) === "スタッフ"), promRows = act.filter((r) => kindOf(r) === "プロモーター");
+  const wages = people().filter((p) => p.kind === "スタッフ" && p.wage != null).map((p) => p.wage);
+  const rates = people().filter((p) => p.rate != null && !BN.back.tiered(p.sid)).map((p) => p.rate);   // 段階制の人の台帳の率は使わないので数えない
+  const hsum = sum(staffRows, (r) => r.x.hours);
+  // 集計に入っていない記録（この期間）を、黙って落とさずに知らせる
+  const inPer = (s) => s >= per.start && s <= per.end;
+  const lost = state.data.slips.filter((s) => s.lost && inPer(s.date));
+  const noSid = state.data.att.filter((r) => !r.sid && inPer(r.date)).length
+    + (per.kind === "week" ? 0 : state.data.pay.filter((r) => !r.sid && inPer(r.month + "-01")).length);
+  const notes = [
+    lost.length ? `担当を照合できない伝票 ${lost.length}件・${yen(sum(lost, (s) => s.amount))}（台帳の LINE名を確かめてください）` : null,
+    noSid ? `スタッフID の無い記録 ${noSid}件（集計に入っていません）` : null].filter(Boolean);
+  const waitP = people().filter((p) => staleIn(p, per));
+  if (waitP.length) notes.unshift(`反映待ち：${waitP.map((p) => p.name).join("、")}。${STALE_TEXT}`);
+  const noWage = act.filter((r) => r.x.noWage).length;
+  if (notes.length) view.append(h("div", { class: "notice" }, ...notes.map((t) => h("div", { text: t }))));
+  view.append(
+    h("section", { class: "kpis" },
+      kpi("スタッフが作った売上", yen(sales)),
+      kpi("コスト（給与）", yen(cost), [inProgress(per) ? "見込み" : statusText(act).trim(), noWage ? `時給未設定 ${noWage}人` : "",
+        act.some((r) => r.x.noPay) ? "給与が空の記録あり（時給の分だけ）" : ""].filter(Boolean).join("・")),
+      kpi("コスト率", pct(ratio)),
+      kpi("人数", `${act.length}人`, `スタッフ ${staffRows.length}・プロモーター ${promRows.length}`)),
+    card("売上とコスト", null,
+      h("div", { class: "ratio" },
+        h("div", { class: "track", role: "img", "aria-label": `コスト率 ${pct(ratio)}` }, h("i", { style: `width:${Math.min(ratio || 0, 1) * 100}%` })),
+        h("div", { class: "legend num" }, h("span", {}, "コスト ", h("b", { text: yen(cost) })), h("span", {}, "残り ", h("b", { text: yen(sales - cost) })))),
+      h("div", { class: "facts", style: "margin-top:16px" },
+        fact("勤務時間の平均", hrs(avg(staffRows.map((r) => r.x.hours)))),
+        fact("勤務日数の平均", staffRows.length ? `${avg(staffRows.map((r) => r.x.days)).toFixed(1)}日` : "—"),
+        fact("時給の平均", yen(avg(wages))),
+        fact("バック率の平均", rates.length ? `${avg(rates).toFixed(1)}%` : "—"),
+        fact("1時間あたりの売上", hsum ? yen(sum(staffRows, (r) => r.x.sales) / hsum) : "—"))),
+    h("div", { class: "split" }, groupCard("スタッフ", staffRows), groupCard("プロモーター", promRows)),
+    card("スタッフ・プロモーター別", null, peopleTable(rows)),
+    defs("売上：本人の伝票の金額（プロモーターフラグがあればその人、無ければ伝票を送った人）。管理者は除く。",
+      "コスト（給与）：時給の分 ＋ 売上 × バック率 ＋ 調整額。給与の記録がある月はその値、無い月と週は勤怠と伝票から計算する。期間が進行中なら、その日時点の見込み。",
+      "コスト率：給与 ÷ 売上。",
+      "勤務時間・勤務日数の平均：スタッフ1人あたり。時給・バック率の平均：台帳に入っている人の平均（バック率は段階制の人を除く）。1時間あたりの売上：スタッフの売上 ÷ 勤務時間。"));
+}
+function statusText(act) {
+  const st = new Set(act.map((r) => r.x.status).flatMap((s) => s.split("・")));
+  return st.size ? "給与：" + [...st].join("・") : "　";
+}
+function groupCard(kind, rows) {
+  const sales = sum(rows, (r) => r.x.sales), cost = sum(rows, (r) => r.x.cost);
+  return card(kind, `${rows.length}人`,
+    h("div", { class: "mini num" },
+      h("div", {}, h("span", { text: "売上" }), h("b", { text: yen(sales) })),
+      h("div", {}, h("span", { text: "給与" }), h("b", { text: yen(cost) })),
+      h("div", {}, h("span", { text: "コスト率" }), meter(sales ? cost / sales : null)),
+      kind === "スタッフ" ? h("div", {}, h("span", { text: "勤務時間の合計" }), h("b", { text: hrs(sum(rows, (r) => r.x.hours)) }))
+                         : h("div", {}, h("span", { text: "バックの合計" }), h("b", { text: yen(sum(rows, (r) => r.x.back)) }))));
+}
+function peopleTable(rows) {
+  const tb = h("tbody");
+  for (const kind of KINDS.concat([""])) {
+    const list = rows.filter((r) => (r.p.kind || "") === kind).sort((a, b) => (b.x.sales - a.x.sales) || (b.x.hours - a.x.hours));
+    if (!list.length) continue;
+    tb.append(h("tr", { class: "sec" }, h("td", { colspan: 6, text: kind || "区分が未設定" })));
+    list.forEach((r) => tb.append(clickRow(() => openPerson(r.p.sid),
+      h("td", {}, h("b", { text: r.p.name }), r.x.noWage ? [" ", h("span", { class: "pill rv", text: "時給未設定" })] : null,
+        r.p.line && r.p.line !== r.p.name ? h("div", { class: "sub", text: `LINE：${r.p.line}` }) : null),
+      h("td", { class: "n", text: r.x.days ? `${r.x.days}日` : "—" }), h("td", { class: "n", text: r.x.hours ? hrs(r.x.hours) : "—" }),
+      h("td", { class: "n", text: yen(r.x.sales) }), h("td", { class: "n", text: yen(r.x.cost) }), h("td", {}, meter(r.x.sales ? r.x.cost / r.x.sales : null)))));
+  }
+  return tb.children.length ? tableWrap(["名前", "勤務日", "勤務時間", "売上", "給与", "コスト率"], [1, 2, 3, 4], tb)
+                            : h("p", { class: "empty", text: "スタッフはまだいません。" });
+}
+
+/* ---------- 給与（月ごと。週を選んでいるときはその週の月） ---------- */
+function renderPayroll(view) {
+  const m = state.sel.kind === "year" ? null : state.sel.month;
+  $("staff-title").textContent = "給与";
+  if (!m) {
+    const months = [...new Set(state.data.pay.filter((r) => r.month.startsWith(state.sel.year)).map((r) => r.month))].sort().reverse();
+    view.append(card(`${state.sel.year}年の給与`, null,
+      months.length ? tableWrap(["月", "人数", "給与の合計", "状態"], [1, 2], h("tbody", {}, ...months.map((mm) => {
+        const rows = state.data.pay.filter((r) => r.month === mm);
+        return clickRow(() => select(monthP(mm)), h("td", {}, h("b", { text: label(monthP(mm)) })), h("td", { class: "n", text: `${rows.length}人` }),
+          h("td", { class: "n", text: yen(sum(rows, (r) => r.pay ?? r.wagePart)) }), h("td", { text: [...new Set(rows.map((r) => r.status))].join("・") }));
+      }))) : h("p", { class: "empty", text: "この年の給与の記録はまだありません。" })));
+    return;
+  }
+  const rows = state.data.pay.filter((r) => r.month === m);
+  const payDefs = () => defs("月末締め・翌月25日払い。翌月の第1水曜 17:00 に計算し、10日 9:00 に確定する。",
+    "給与 ＝ 時給の分 ＋ バック ＋ 調整額。調整額は Asana の給与タスクで入れる。");
+  if (!rows.length) { view.append(card(`${label(monthP(m))}の給与`, null, h("p", { class: "empty", text: "この月の給与の記録はまだありません。" })), payDefs()); return; }
+  const tb = h("tbody");
+  for (const kind of KINDS.concat([""])) {
+    const list = rows.filter((r) => (r.kind || "") === kind).sort((a, b) => (b.pay ?? b.wagePart) - (a.pay ?? a.wagePart));
+    if (!list.length) continue;
+    tb.append(h("tr", { class: "sec" }, h("td", { colspan: 9, text: kind || "区分が未設定" })));
+    list.forEach((r) => {
+      const cells = [h("td", {}, h("b", { text: r.name })), h("td", { class: "n", text: `${r.days}日` }), h("td", { class: "n", text: hrs(r.hours) }),
+        h("td", { class: "n", text: yen(r.sales) }), h("td", { class: "n", text: yen(r.wagePart) }), h("td", { class: "n", text: yen(r.back) }),
+        h("td", { class: "n", text: r.adj ? yen(r.adj) : "—" }), h("td", { class: "n" }, h("b", { text: yen(r.pay) })), h("td", {}, statusPill(r.status))];
+      // スタッフID の無い記録は、開く先（個人）が無いので押せない行にする
+      tb.append(r.sid ? clickRow(() => { state.sel = monthP(m); openPerson(r.sid); }, ...cells) : h("tr", {}, ...cells));
+    });
+  }
+  tb.append(h("tr", { class: "tot" }, h("td", { text: "合計" }), h("td", { class: "n", text: `${sum(rows, (r) => r.days)}日` }), h("td", { class: "n", text: hrs(sum(rows, (r) => r.hours)) }),
+    h("td", { class: "n", text: yen(sum(rows, (r) => r.sales)) }), h("td", { class: "n", text: yen(sum(rows, (r) => r.wagePart)) }), h("td", { class: "n", text: yen(sum(rows, (r) => r.back)) }),
+    h("td", { class: "n", text: yen(sum(rows, (r) => r.adj)) }), h("td", { class: "n", text: yen(sum(rows, (r) => r.pay ?? r.wagePart)) }), h("td")));
+  view.append(
+    h("section", { class: "kpis" },
+      kpi("給与の合計", yen(sum(rows, (r) => r.pay ?? r.wagePart)), rows.some((r) => r.pay == null) ? "給与が空の記録あり（時給の分だけ）" : ""),
+      kpi("時給の分", yen(sum(rows, (r) => r.wagePart)), `勤務 ${hrs(sum(rows, (r) => r.hours))}`),
+      kpi("バック", yen(sum(rows, (r) => r.back)), `売上 ${yen(sum(rows, (r) => r.sales))}`),
+      kpi("状態", [...new Set(rows.map((r) => r.status))].join("・"), `${rows.length}人`)),
+    card(`${label(monthP(m))}の給与`, null, tableWrap(["名前", "勤務日", "勤務時間", "売上", "時給の分", "バック", "調整額", "給与", "状態"], [1, 2, 3, 4, 5, 6, 7], tb)),
+    payDefs());
+}
+
+/* ---------- 個人 ---------- */
+function openPerson(sid) { stopAi(); state.sid = sid; render(); window.scrollTo({ top: 0 }); }
+function renderPerson(view) {
+  const p = people().find((x) => x.sid === state.sid) || state.data.staff.find((x) => x.sid === state.sid);
+  if (!p) { state.sid = null; return render(); }
+  $("staff-title").textContent = p.name;
+  const per = state.sel, x = figures(p, per), ratio = x.cost ? x.sales / x.cost : null;
+  const wait = staleIn(p, per);
+  view.append(h("div", {}, h("button", { type: "button", class: "btn plain", onclick: () => { stopAi(); state.sid = null; render(); }, text: "← 一覧へ戻る" })));
+  if (wait) view.append(h("div", { class: "notice" }, h("strong", { text: "反映待ち" }), STALE_TEXT));
+  view.append(h("section", { class: "kpis" },
+    kpi("売上", yen(x.sales)),
+    kpi("コスト（給与）", yen(x.cost), x.status + (wait ? "・反映待ち" : "") + (x.noWage ? "・時給未設定の勤務あり" : "") + (x.noPay ? "・給与が空の記録あり（時給の分だけ）" : "")),
+    kpi("売上 ÷ コスト", times(ratio)),
+    kpi("勤務時間", hrs(x.hours), `${x.days}日`),
+    kpi("顧客組数", `${x.count}組`, x.count ? `1組あたり ${yen(x.sales / x.count)}` : "")));
+  view.append(card("給与の内訳", x.status + (x.reason ? `／調整の理由：${x.reason}` : ""),
+    h("div", { class: "paycalc num" },
+      h("span", {}, "時給の分", h("b", { text: yen(x.wagePart) })), h("span", { class: "op", text: "＋" }),
+      h("span", {}, backLabel(p, x.rate), h("b", { text: yen(x.back) })),
+      x.adj ? [h("span", { class: "op", text: x.adj < 0 ? "−" : "＋" }), h("span", {}, "調整", h("b", { text: yen(Math.abs(x.adj)) }))] : null,
+      h("span", { class: "op", text: "＝" }), h("span", {}, "給与", h("b", { text: yen(x.cost) }))),
+    x.url ? h("p", { class: "cap", style: "margin:10px 0 0" }, h("a", { href: x.url, target: "_blank", rel: "noopener", text: "Asana の給与タスクを開く" })) : null));
+  view.append(aiCard(p, x));
+  view.append(trendCard(p, x));
+  view.append(conditionsCard(p));
+}
+/* 月ごとの推移（本人指定 2026-11-17: 日ごとは見にくいので月ごと。触れると内訳のポップアップ、押すとその月を表示）。
+   出す月は BN.trendMonths（全ページ共通。契約 §1b）。数字は figures（給与の記録がある月はその値） */
+const SLOT = 72;   // 1か月の幅（px）
+const C_SALES = "var(--c-rev2)", C_COST = "var(--c-labor)";
+const man = (v) => { const a = Math.abs(v), s = v < 0 ? "−" : ""; return a >= 10000 ? `${s}${(a / 10000).toLocaleString("ja-JP", { maximumFractionDigits: 1 })}万` : `${s}${Math.round(a).toLocaleString("ja-JP")}`; };
+const mShort = (m) => `${+m.slice(5, 7)}月`;
+function trendCard(p, x) {
+  const sel = state.sel, months = BN.trendMonths(sel, today(), ym(dataStart()));
+  const rows = months.map((m) => ({ m, x: figures(p, monthP(m)) }));
+  const box = h("div", { class: "chart" }, h("div", { class: "chart-y", text: "売上と給与（円）" }));
+  const H = 230, AX = 50, T = 12, B = 26, ih = H - T - B;
+  const mx = Math.max(10000, ...rows.map((r) => Math.max(r.x.sales, r.x.cost)));
+  const nice = (() => { const q = Math.pow(10, Math.floor(Math.log10(mx))); return [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((k) => k * q >= mx) * q; })();
+  const y = (v) => T + ih - Math.max(0, v) / nice * ih;
+  let ax = ""; for (let i = 0; i <= 4; i++) { const v = nice * i / 4; ax += `<text x="${AX - 6}" y="${y(v) + 4}" text-anchor="end">${i ? man(v) : "0"}</text>`; }
+  const sc = h("div", { class: "hscroll" });
+  box.append(h("div", { class: "hs" }, h("span", { style: "display:contents", html: `<svg class="yax" width="${AX}" height="${H}" viewBox="0 0 ${AX} ${H}" aria-hidden="true">${ax}</svg>` }), sc));
+  const draw = (slot) => {
+    POP.hide(false);   // 描き直しで消える棒に付いた（留めていない）ポップアップは閉じる
+    const W = slot * rows.length, bw = Math.min(26, slot * .3);
+    let g = ""; for (let i = 0; i <= 4; i++) { const yy = y(nice * i / 4); g += `<line class="gl" x1="0" x2="${W}" y1="${yy}" y2="${yy}"/>`; }
+    rows.forEach((r, i) => {
+      const cx = slot * i + slot / 2, on = r.m >= ym(sel.start) && r.m <= ym(sel.end);
+      g += `<g class="hit mcol${on ? " on" : ""}" data-m="${r.m}" aria-label="${r.m.slice(0, 4)}年${mShort(r.m)}の内訳"><rect class="bg" x="${slot * i + 2}" y="${T}" width="${slot - 4}" height="${ih}" fill="transparent"/>`;
+      if (r.x.sales > 0) g += `<rect class="bar" x="${cx - bw - 1}" y="${y(r.x.sales)}" width="${bw}" height="${T + ih - y(r.x.sales)}" fill="${C_SALES}"/>`;
+      if (r.x.cost > 0) g += `<rect class="bar" x="${cx + 1}" y="${y(r.x.cost)}" width="${bw}" height="${T + ih - y(r.x.cost)}" fill="${C_COST}"/>`;
+      g += `<text x="${cx}" y="${H - 8}" text-anchor="middle"${on ? ' class="lab"' : ""}>${mShort(r.m)}</text></g>`;
+    });
+    // 中に押せる月があるので role は group
+    sc.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="group" aria-label="月ごとの売上と給与">${g}</svg>`;
+    sc.querySelectorAll("g.mcol").forEach((n) => {
+      const r = rows.find((z) => z.m === n.dataset.m);
+      POP.attach(n, `${p.sid}:${r.m}`, () => monthPop(r, p), () => select(monthP(r.m)));
+    });
+  };
+  draw(SLOT);
+  // 幅に余裕があれば広げて描き直す。足りなければ横スクロール（新しい月が見えるよう右端へ）
+  setTimeout(() => {
+    if (!sc.isConnected) return;
+    const w = sc.clientWidth; if (w > SLOT * rows.length) draw(Math.floor(w / rows.length));
+    sc.scrollLeft = sc.scrollWidth;
+  });
+  const dot = (c, t) => h("span", {}, h("i", { class: "dot", style: `background:${c}` }), t);
+  return card("月ごとの推移", null, box, h("div", { class: "legend" }, dot(C_SALES, "売上"), dot(C_COST, "給与")), dailyDetails(x));
+}
+function monthPop(r, p) {
+  const x = r.x, mp = monthP(r.m);
+  const rows = [["売上", yen(x.sales), null, { color: C_SALES }], ["給与", yen(x.cost), null, { color: C_COST, tot: true }],
+    ["時給の分", yen(x.wagePart)], [backLabel(p, x.rate), yen(x.back)]];
+  if (x.adj) rows.push(["調整額", (x.adj < 0 ? "−" : "+") + yen(Math.abs(x.adj))]);
+  rows.push("sep", ["勤務", x.days ? `${x.days}日・${hrs(x.hours)}` : "—"], ["顧客組数", x.count ? `${x.count}組` : "—"],
+    ["売上 ÷ 給与", times(x.cost ? x.sales / x.cost : null)],
+    ["状態", inProgress(mp) && active(x) ? "見込み" : x.status, null, { cls: active(x) ? "" : "na" }]);
+  return POP.body(label(mp) + (inProgress(mp) ? BN.CUR_MARK : ""), rows);
+}
+/* 選んだ期間の勤務日の一覧（閉じておく。開くと勤怠の Asana タスクへのリンク） */
+function dailyDetails(x) {
+  const byDay = {};
+  x.att.forEach((r) => { (byDay[r.date] ||= { att: null, sales: 0, n: 0 }).att = r; });
+  x.slips.forEach((s) => { const d = (byDay[s.date] ||= { att: null, sales: 0, n: 0 }); d.sales += s.amount; d.n += 1; });
+  const days = Object.entries(byDay).sort(([a], [b]) => a.localeCompare(b));
+  if (!days.length) return null;
+  const tb = h("tbody", {}, ...days.map(([d, v]) => h("tr", {},
+    h("td", {}, v.att?.url ? h("a", { href: v.att.url, target: "_blank", rel: "noopener", text: dayLabel(d) }) : dayLabel(d)),
+    h("td", { text: v.att?.start ? `${hm(v.att.start)}〜${hm(v.att.end)}` : "—" }), h("td", { class: "n", text: v.att ? hrs(v.att.hours) : "—" }),
+    h("td", { class: "n", text: v.n ? `${v.n}組` : "—" }), h("td", { class: "n", text: yen(v.sales) }),
+    h("td", { class: "n", text: v.att?.wageAmt == null ? "—" : yen(v.att.wageAmt) }))));
+  tb.append(h("tr", { class: "tot" }, h("td", { text: "合計" }), h("td"), h("td", { class: "n", text: hrs(sum(x.att, (r) => r.hours)) }),
+    h("td", { class: "n", text: `${x.slips.length}組` }), h("td", { class: "n", text: yen(sum(x.slips, (s) => s.amount)) }), h("td", { class: "n", text: yen(sum(x.att, (r) => r.wageAmt)) })));
+  return h("details", { class: "tbl" }, h("summary", { text: `${label(state.sel)}の日ごとの記録（${days.length}日）` }),
+    tableWrap(["日付", "時間帯", "勤務時間", "組数", "売上", "時給の額"], [2, 3, 4, 5], tb));
+}
+function conditionsCard(p) {
+  const canEdit = state.canWrite !== false && !!p.gid && !state.busy;
+  const f = {
+    real: h("input", { value: p.real || "", placeholder: "例：山田 花子", "aria-label": "本名" }),
+    line: h("input", { value: p.line || "", placeholder: "LINE の表示名", "aria-label": "LINE名" }),
+    kind: h("select", { "aria-label": "区分" }, h("option", { value: "", text: "未設定" }), ...["スタッフ", "プロモーター", "管理者"].map((k) => h("option", { value: k, text: k, selected: p.kind === k }))),
+    joined: h("input", { type: "date", value: p.joined || "", "aria-label": "入社日" }),
+    wage: h("input", { type: "number", min: 0, step: 10, inputmode: "numeric", value: p.wage ?? "", "aria-label": "時給" }),
+    wageFrom: h("input", { type: "date", value: p.wageFrom || "", "aria-label": "時給の適用開始日" }),
+    rate: h("input", { type: "number", min: 0, max: 100, step: 0.5, inputmode: "decimal", value: p.rate ?? "", "aria-label": "バック率" }),
+  };
+  const tiered = BN.back.tiered(p.sid), cur = ym(min(state.sel.end, today()));
+  if (!canEdit) Object.values(f).forEach((e) => e.setAttribute("disabled", ""));
+  if (tiered) f.rate.setAttribute("disabled", "");   // 段階制の人は台帳の率を使わない（変えても給与に効かないので入れさせない）
+  // 保存の結果は、読み直しの再描画のあとにここへ出す（1回だけ）
+  const msg = h("span", { class: "msg", text: state.flash && state.flash.sid === p.sid ? state.flash.text : "" });
+  state.flash = null;
+  const ask = { sig: "" };   // 確かめの文を出した変更の内容。同じ内容でもう一度押されたら送る
+  const save = h("button", { type: "button", class: "btn filled", text: "保存（Asana の台帳）", disabled: !canEdit, onclick: () => saveConditions(p, f, save, msg, ask) });
+  return card("勤務条件", null,
+    h("div", { class: "form" },
+      h("label", {}, "本名", f.real), h("label", {}, "LINE名", f.line), h("label", {}, "区分", f.kind), h("label", {}, "入社日", f.joined),
+      h("label", {}, "時給（円）", f.wage),
+      h("label", {}, "時給の適用開始日", f.wageFrom),
+      h("label", {}, "バック率（%）", f.rate, tiered ? h("span", { class: "hint", text: "段階制（台帳の率は使いません）" }) : null)),
+    tiered ? h("p", { class: "cap", style: "margin:12px 0 0" },
+      `バック率は段階制です（その月の本人の売上の合計で決まり、売上の全額に掛けます）：${BN.back.text()}。`,
+      `${label(monthP(cur))}は売上 ${yen(monthSales(p, cur))} → ${rateOf(p, cur) ?? "—"}%` +
+      (inProgress(monthP(cur)) ? "（途中。月末の売上で決まります）" : "") + "。") : null,
+    h("div", { class: "actions" }, save,
+      p.url ? h("a", { class: "btn plain", href: p.url, target: "_blank", rel: "noopener", text: "Asana で編集" }) : null, msg,
+      !p.gid ? h("span", { class: "msg", text: "台帳にまだありません。" }) : null,
+      state.canWrite === false ? h("span", { class: "msg", text: "このページから書き込む許可がありません。Asana で編集してください。" }) : null));
+}
+const COND_LABEL = { real: "本名", line: "LINE名", kind: "区分", joined: "入社日", wage: "時給", wageFrom: "時給の適用開始日", rate: "バック率" };
+async function saveConditions(p, f, btn, msg, ask) {
+  if (state.busy || !state.data) return;
+  const v = (e) => e.value.trim(), cf = {}, t = today();
+  // 入力の検査（外れた値は Asana に送らない）
+  const okDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && toS(toD(s)) === s;
+  const wrong = (k, ok) => f[k].validity?.badInput || (v(f[k]) !== "" && !ok(v(f[k])));
+  const bad = [
+    wrong("wage", (s) => /^\d+$/.test(s)) ? "時給（0 以上の整数）" : null,
+    wrong("rate", (s) => Number(s) >= 0 && Number(s) <= 100) ? "バック率（0〜100）" : null,
+    wrong("joined", okDate) ? "入社日（YYYY-MM-DD）" : null,
+    wrong("wageFrom", okDate) ? "時給の適用開始日（YYYY-MM-DD）" : null].filter(Boolean);
+  if (bad.length) { msg.textContent = "入力を確かめてください：" + bad.join("、"); return; }
+  // 空にする変更は送れない（「変更はありません」と出さずに、できないと伝える）
+  const was = { real: p.real || "", line: p.line || "", kind: p.kind || "", joined: p.joined || "", wage: p.wage ?? "", wageFrom: p.wageFrom || "", rate: p.rate ?? "" };
+  const blank = Object.keys(COND_LABEL).filter((k) => v(f[k]) === "" && was[k] !== "");
+  if (blank.length) { msg.textContent = "空にする変更は、ここではできません（Asana で直してください）：" + blank.map((k) => COND_LABEL[k]).join("、"); return; }
+  if (v(f.real) !== was.real) cf[F.real] = v(f.real);
+  if (v(f.line) !== was.line) cf[F.line] = v(f.line);
+  if (v(f.kind) !== was.kind) cf[F.kind] = KIND_OPT[v(f.kind)];
+  if (v(f.joined) !== was.joined) cf[F.joined] = { date: v(f.joined) };
+  const wageNew = v(f.wage) !== "" && Number(v(f.wage)) !== p.wage;
+  if (wageNew) cf[F.wage] = Number(v(f.wage));
+  if (v(f.wageFrom) !== was.wageFrom) cf[F.wageFrom] = { date: v(f.wageFrom) };
+  if (v(f.rate) !== "" && Number(v(f.rate)) !== p.rate) cf[F.rate] = Number(v(f.rate));
+  if (!Object.keys(cf).length) { msg.textContent = "変更はありません。"; return; }
+  // 時給だけを変えて適用開始日が前のままだと、worker がその日からの履歴を新しい額で上書きし、過去の勤務と給与を計算し直す（labor_hooks の _apply_wage）
+  // 初めて時給を入れるとき（前の時給が無い）は、適用開始日が空でもよい（worker は過去の勤務すべてに当てる）
+  if (wageNew && p.wage != null && v(f.wageFrom) !== t && (!v(f.wageFrom) || v(f.wageFrom) === was.wageFrom)) {
+    f.wageFrom.value = t;
+    msg.textContent = "時給を変えるときは、新しい時給の適用開始日が要ります。今日からにしました。日付を確かめて、もう一度「保存」を押してください。";
+    return;
+  }
+  // 影響の大きい変更は、1回知らせてから送る（同じ内容でもう一度押したら送る）
+  const warn = [];
+  if (cf[F.wageFrom] && v(f.wageFrom) < t && v(f.wage) !== "") warn.push("時給の適用開始日が過去の日です。この日以降の勤務の時給の額と給与が計算し直されます。");
+  if (cf[F.kind] && v(f.kind) === "管理者") warn.push("管理者にすると、この画面の一覧と集計に出なくなります（戻すのは Asana で）。");
+  const sig = JSON.stringify(cf);
+  if (warn.length && ask.sig !== sig) { ask.sig = sig; msg.textContent = warn.join("") + "よければもう一度「保存」を押してください。"; return; }
+
+  const env = state.data.env, task = { task: p.gid, custom_fields: cf }, name = v(f.real) || v(f.line);
+  if (name && name !== p.name) task.name = name;
+  // 保存中は、この保存に関わる入力・ボタンと「更新」・環境の切り替えを止める
+  const lock = (on) => { state.busy = on; [btn, $("staff-reload"), $("staff-env"), ...Object.values(f)].forEach((e) => { e.disabled = on; }); };
+  lock(true); msg.textContent = "保存しています…";
+  let text, wrote = false, ok;
+  try {
+    try {
+      wrote = await BN.writeTasks(state.mcp, [task], env) === "ok";
+      text = wrote ? "保存しました。勤怠の時給の額・給与は、30分以内に新しい条件で計算し直します（それまでは「反映待ち」と出ます）。" : "保存の結果を確認できませんでした。読み直した内容を確認してください";
+    } catch (e) {
+      console.warn("スタッフ管理: 保存に失敗", e?.code || e?.message || e);
+      if (BN.writeDenied(e)) {
+        state.canWrite = false; text = "このページから書き込む許可がありません。「Asana で編集」から直してください。";
+      } else text = BN.errText(e, "Asana", "save");
+    }
+    ok = await load(true);   // どの場合も読み直して、実際の状態を表示する
+  } finally { lock(false); }
+  if (ok === undefined) { if (state.data) render(); else if (state.ver !== BN.version()) load(true); return; }   // 後から始まった読み込みに替わった。入力が無効のまま残らないよう描き直す
+  // 保存の成否と、読み直しの成否は別に伝える
+  state.flash = { sid: p.sid, text: ok ? text : wrote ? "保存しました。読み直しに失敗しました" : text + "（読み直しにも失敗しました）" };
+  render();
+}
+
+/* ---------- AI の示唆（その人の数字だけを渡す。名前は渡さない） ---------- */
+const insightKey = (env, p, per) => `${env}_${p.sid}_${per.key.replace(":", "_")}`;
+/* 別の人・期間・環境へ移ったら、実行中の示唆を止める */
+function stopAi() { if (state.aiRun) { state.aiRun.abort(); state.aiRun = null; } }
+function insightInput(p, per, x) {
+  const hist = [];
+  let m = per.kind === "year" ? ym(min(per.end, today())) : ym(per.start);
+  for (let i = 0; i < 6; i++) {
+    const y = figures(p, monthP(m));
+    if (active(y)) hist.push({ 月: m, 売上: y.sales, 給与: y.cost, 勤務日数: y.days, 顧客組数: y.count });
+    m = addMonths(m, -1);
+  }
+  const team = teamTotal(per);
+  // 時給とバック率は AI に渡さない（contract.md §1）。割り算で出せる数字（時給の分・バックの内訳、勤務時間）も渡さず、給与は合計だけにする。
+  // 店全体の給与は、3人以上のときだけ渡す（2人だと引き算でもう1人の給与になる）
+  return { 区分: p.kind || "未設定", 期間: label(per), 期間は進行中: inProgress(per),
+           この期間: { 売上: x.sales, 給与: x.cost, 勤務日数: x.days, 顧客組数: x.count },
+           月ごと: hist, 店全体の同じ期間: { sales: team.sales, cost: team.n >= 3 ? team.cost : null, n: team.n } };
+}
+function aiPrompt(input) {
+  return `あなたはバー「Bar null」の経営を手伝う分析担当です。あるスタッフ（名前は伏せる）の数字から、示唆をまとめてください。
+- 売上とコスト（給与）の関係（売上 ÷ 給与、コスト率）、前月までとの比較、店全体の中での位置づけを見る
+- 数字に基づいて書き、推測には「可能性」と書く。人柄の評価や断定はしない。期間が進行中なら、その点を考慮する
+- 日本語で簡潔に（各項目60字程度まで）
+JSON だけを返す: {"headline": "ひとことの結論", "good": ["良い点"], "watch": ["注意点"], "actions": ["次の打ち手"]}（配列はそれぞれ1〜3個）
+
+データ:
+${JSON.stringify(input)}`;
+}
+function aiCard(p, x) {
+  const per = state.sel, env = state.data.env, key = insightKey(env, p, per), cached = state.insights[key];   // env は、この表示のデータを読んだ環境
+  const out = h("div", { class: "ai-out" }), msg = h("span", { class: "msg" });
+  const btn = h("button", { type: "button", class: "btn tinted", text: cached ? "最新の数字で作り直す" : "示唆を作成", disabled: !state.sample || !!state.aiRun });
+  const show = (doc) => {
+    out.textContent = "";
+    const r = doc.result || {};
+    out.append(h("div", { class: "lead", text: r.headline || "" }));
+    for (const [t, k] of [["良い点", "good"], ["注意点", "watch"], ["次の打ち手", "actions"]]) {
+      if (Array.isArray(r[k]) && r[k].length) out.append(h("div", {}, h("h3", { text: t }), h("ul", {}, ...r[k].map((s) => h("li", { text: String(s) })))));
+    }
+    out.append(h("p", { class: "cap", style: "margin:0", text: `${new Date(doc.generated_at).toLocaleString("ja-JP")} に作成` }));
+  };
+  if (cached) show(cached);
+  else if (state.db) state.db.doc(`staff_insights/${key}`).get().then((snap) => {
+    const d = snap && (typeof snap.data === "function" ? snap.data() : snap);
+    if (d && d.result && !state.insights[key]) { state.insights[key] = d; show(d); btn.textContent = "最新の数字で作り直す"; }
+  }).catch(() => { if (!msg.textContent) msg.textContent = "保存済みの示唆を読めませんでした。"; });
+  if (state.sample === null) msg.textContent = "このページから Claude を使う許可がありません。";
+  btn.addEventListener("click", async () => {
+    if (!state.sample || state.aiRun) return;
+    const ctl = new AbortController(); state.aiRun = ctl; btn.disabled = true; msg.textContent = "作成しています…";
+    try {
+      const result = await state.sample.json(aiPrompt(insightInput(p, per, x)), { signal: ctl.signal, modelTier: "default", cache: false });
+      if (ctl.signal.aborted) return;   // 別の人・期間・環境へ移った（結果は使わない）
+      if (!result || typeof result !== "object" || !result.headline) throw { code: "invalid_json" };
+      const doc = { env, sid: p.sid, period: per.key, result, generated_at: new Date().toISOString() };
+      state.insights[key] = doc; show(doc); msg.textContent = ""; btn.textContent = "最新の数字で作り直す";
+      if (state.db) Promise.resolve().then(() => state.db.doc(`staff_insights/${key}`).set(doc))
+        .catch(() => { msg.textContent = "示唆は作りましたが、保存できませんでした（開き直すと消えます）。"; });
+    } catch (e) {
+      if (ctl.signal.aborted) return;
+      if (["not_granted", "sampling_disabled", "not_declared", "capability_disabled"].includes(e?.code)) { state.sample = null; msg.textContent = "このページから Claude を使う許可がありません。"; }
+      else msg.textContent = e?.code === "rate_limited" ? "混み合っています。時間をおいてお試しください。" : "示唆を作れませんでした（" + (e?.code || "エラー") + "）。";
+    } finally {
+      if (state.aiRun === ctl) state.aiRun = null;
+      if (btn.isConnected) btn.disabled = !state.sample;
+      // 実行中に同じ表示が描き直されていたら、新しいボタンが無効のまま残らないように描き直す
+      else if (!ctl.signal.aborted && !state.aiRun && !state.busy && state.data && state.sid === p.sid) render();
+    }
+  });
+  return card("AI の示唆", null,
+    h("div", { class: "actions", style: "margin-top:0" }, btn, msg), out,
+    h("details", { class: "defs" }, h("summary", { text: "Claude に渡す数字" }),
+      h("p", { text: "この人の売上・給与・勤務日数・顧客組数（前月まで）と、店全体の合計だけ。名前・時給・バック率は渡さない。" })));
+}
+
+/* ======================= 起動 ======================= */
+$("staff-env").value = BN.env.get();
+$("staff-env").addEventListener("change", (e) => BN.env.set(e.target.value));   // 読み直しは下の portal:env で行う
+/* 環境が変わったら（ほかのページでの切り替えも）、前の環境の表や保存ボタンを残さないよう、先に消してから読み直す */
+window.addEventListener("portal:env", () => {
+  $("staff-env").value = BN.env.get();
+  stopAi(); state.sid = null; state.data = null; state.flash = null;
+  $("staff-title").textContent = "スタッフ管理";
+  render();
+  // 非表示の間は読まない（全ページが一斉に読むのを避ける）。戻ったとき（portal:route）に読む
+  const box = $("staff-env").closest(".page");
+  if (box && box.hidden) { BN.gen("staff"); state.ver = -1; } else load();
+});
+/* このページに戻ったとき、ほかのページの書き込みがあれば読み直す */
+window.addEventListener("portal:route", (e) => {
+  if (e.detail && e.detail.key === "cost-staff" && !state.busy && state.ver !== BN.version()) load(true);
+});
+$("staff-tab-overview").addEventListener("click", () => { stopAi(); state.tab = "overview"; state.sid = null; render(); });
+$("staff-tab-payroll").addEventListener("click", () => { stopAi(); state.tab = "payroll"; state.sid = null; render(); });
+$("staff-reload").addEventListener("click", () => { if (!state.busy) load(true); });
+$("staff-navtoggle").addEventListener("click", () => {
+  const open = $("staff-side").classList.toggle("open"); $("staff-navtoggle").setAttribute("aria-expanded", String(open));
+});
+use("sample").catch(() => null).then((s) => { state.sample = s; if (state.sid && state.data && !state.busy) render(); });
+use("db").catch(() => null).then((db) => { state.db = db; });
+load();
+</script>

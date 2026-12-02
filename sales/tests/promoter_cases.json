@@ -1,0 +1,39 @@
+{
+  "_doc": "伝票の持ち主の事例（worker の StaffIndex.owner とポータルの BN.slips.owners が同じ答えになることを、両方のテストで確かめる）。名前はすべて架空。promoter_since は 2026-12",
+  "promoter_since": "2026-12",
+  "staff": [
+    {"sid": "P1", "kind": "プロモーター", "line": "えりか", "real": "佐藤えりか"},
+    {"sid": "P2", "kind": "プロモーター", "line": "ミク", "real": "田中みく"},
+    {"sid": "P3", "kind": "プロモーター", "line": "あや", "real": "山本あや"},
+    {"sid": "P4", "kind": "プロモーター", "line": "あや", "real": "川口あや"},
+    {"sid": "P5", "kind": "プロモーター", "line": "ユウ", "real": ""},
+    {"sid": "P6", "kind": "プロモーター", "line": "", "real": "鈴木れな"},
+    {"sid": "S1", "kind": "スタッフ", "line": "たろう", "real": "山田太郎"},
+    {"sid": "S2", "kind": "スタッフ", "line": "ゆう", "real": "中村ゆう"},
+    {"sid": "S3", "kind": "", "line": "しおり", "real": ""},
+    {"sid": "M1", "kind": "管理者", "line": "ますもと", "real": ""}
+  ],
+  "cases": [
+    {"promoter": "えりか", "sender": "たろう", "date": "2026-12-03", "sid": "P1", "why": ""},
+    {"promoter": "エリカ", "sender": "たろう", "date": "2026-12-03", "sid": "P1", "why": "", "_": "ひらがな・カタカナの違い"},
+    {"promoter": "ｴﾘｶ", "sender": "たろう", "date": "2026-12-03", "sid": "P1", "why": "", "_": "半角カナ"},
+    {"promoter": " えりか様 ", "sender": "たろう", "date": "2026-12-03", "sid": "P1", "why": "", "_": "空白・敬称"},
+    {"promoter": "佐藤 エリカ", "sender": "たろう", "date": "2026-12-03", "sid": "P1", "why": "", "_": "本名"},
+    {"promoter": "みく", "sender": "たろう", "date": "2026-12-31", "sid": "P2", "why": ""},
+    {"promoter": "鈴木れな", "sender": "たろう", "date": "2027-01-05", "sid": "P6", "why": "", "_": "LINE名の無いプロモーターは本名で"},
+    {"promoter": "ゆう", "sender": "たろう", "date": "2026-12-03", "sid": "P5", "why": "", "_": "同じ読みのスタッフがいても、プロモーターにだけ合わせる"},
+    {"promoter": "あや", "sender": "たろう", "date": "2026-12-03", "sid": null, "why": "ambiguous"},
+    {"promoter": "アヤ", "sender": "たろう", "date": "2026-12-03", "sid": null, "why": "ambiguous"},
+    {"promoter": "山本あや", "sender": "たろう", "date": "2026-12-03", "sid": "P3", "why": "", "_": "LINE名が重なっても本名なら決まる"},
+    {"promoter": "たろう", "sender": "ゆう", "date": "2026-12-03", "sid": null, "why": "not_promoter", "_": "スタッフの名前は数えない（送った人にも戻さない）"},
+    {"promoter": "シオリ", "sender": "たろう", "date": "2026-12-03", "sid": null, "why": "not_promoter", "_": "区分が空の人"},
+    {"promoter": "ますもと", "sender": "たろう", "date": "2026-12-03", "sid": null, "why": "not_promoter"},
+    {"promoter": "だれか", "sender": "たろう", "date": "2026-12-03", "sid": null, "why": "not_found"},
+    {"promoter": "えりか", "sender": "たろう", "date": "2026-11-30", "sid": "S1", "why": "", "_": "promoter_since より前は送った人のまま（11月は調整額で扱った）"},
+    {"promoter": "だれか", "sender": "ゆう", "date": "2026-11-15", "sid": "S2", "why": ""},
+    {"promoter": "", "sender": "たろう", "date": "2026-12-03", "sid": "S1", "why": "", "_": "欄なし（いままでどおり）"},
+    {"promoter": "  ", "sender": "タロウ", "date": "2026-12-03", "sid": null, "why": "", "lost": true, "_": "送った人の照合はひらがな・カタカナをそろえない（いままでどおり）"},
+    {"promoter": "", "sender": "知らない人", "date": "2026-12-03", "sid": null, "why": "", "lost": true},
+    {"promoter": "", "sender": "", "date": "2026-12-03", "sid": null, "why": "", "lost": false}
+  ]
+}

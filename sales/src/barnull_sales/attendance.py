@@ -399,7 +399,7 @@ def _fill_derived(deps: Deps, rec: dict, person: Staff | None) -> None:
     index = StaffIndex.load(deps.store)
     person = index.get(rec["staff_id"]) or person
     d = date.fromisoformat(rec["business_date"])
-    t = staff_mod.sales_by_owner(index, staff_mod.slips_between(deps.store, d, d)).get(rec["staff_id"], {})
+    t = staff_mod.sales_by_owner(index, staff_mod.slips_between(deps.store, d, d), deps.settings.labor).get(rec["staff_id"], {})
     rec["own_sales"], rec["sales_count"] = t.get("sales", 0), t.get("count", 0)
     wage = person.wage_on(d) if person and not person.is_promoter else None
     rec["wage_amount"] = int(rec["hours"] * wage) if wage is not None and rec.get("status") == OK else None

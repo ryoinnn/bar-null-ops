@@ -89,7 +89,7 @@ def compute(deps, month: str, person: Staff, index: StaffIndex, slips=None) -> d
             w = person.wage_on(r["business_date"])
             wage_part += int((r.get("hours") or 0) * w) if w is not None else 0
     slips = staff_mod.slips_between(deps.store, start, end) if slips is None else slips
-    t = staff_mod.sales_by_owner(index, slips).get(person.staff_id, {})
+    t = staff_mod.sales_by_owner(index, slips, deps.settings.labor).get(person.staff_id, {})
     sales = t.get("sales", 0)
     rate = deps.settings.labor.back_rate_of(person.staff_id, person.back_rate, sales)   # 段階制の人は月の売上で決まる率
     back = int(sales * rate / 100) if rate else 0
@@ -105,7 +105,7 @@ def compute(deps, month: str, person: Staff, index: StaffIndex, slips=None) -> d
 
 def targets(deps, month: str, index: StaffIndex, slips) -> list[Staff]:
     """計算する人: 管理者を除き、区分がスタッフ・プロモーターの人と、その月に勤怠か売上がある人。"""
-    sold = set(staff_mod.sales_by_owner(index, slips))
+    sold = set(staff_mod.sales_by_owner(index, slips, deps.settings.labor))
     out = []
     for p in index.members.values():
         if p.is_manager:

@@ -148,7 +148,7 @@ def test_promoter_flag_moves_sales_to_promoter():
     handle_event(event("2026-11-23 23:00", "S1", user="U1"), "message", deps)
     index = StaffIndex.load(deps.store)
     slip = deps.store.find_slips("event_id", "==", "S1")[0]
-    assert index.owner_of(slip).real_name == "佐藤次郎"
+    assert index.owner_of(slip, deps.settings.labor).real_name == "佐藤次郎"
 
 
 def test_wage_change_applies_from_its_start_date():
